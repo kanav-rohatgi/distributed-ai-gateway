@@ -1,19 +1,22 @@
 services:
   redis:
-    image: redis:latest
+    image: redis:8.10.0
     ports:
       - "6379:6379"
     networks:
       - gateway-net
 
   postgres:
-    image: postgres:latest
+    image: postgres:18.4
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: kanav007
       POSTGRES_DB: cost_tracking
     ports:
       - "5432:5432"
+    volumes:
+      # Postgres 18 images keep their data in a version folder under this path
+      - postgres-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -170,7 +173,7 @@ services:
       - gateway-net
 
   nginx:
-    image: nginx:latest
+    image: nginx:1.31.2
     ports:
       - "80:80"
     volumes:
@@ -188,3 +191,6 @@ services:
 networks:
   gateway-net:
     driver: bridge
+
+volumes:
+  postgres-data:
