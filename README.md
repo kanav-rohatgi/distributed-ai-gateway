@@ -139,7 +139,7 @@ See `demo.sh` for the full scripted walkthrough.
 
 ## What This Demonstrates
 
-- **Distributed rate limiting** — Redis-backed, atomically-updated token bucket that stays correct across multiple gateway instances (proven with k6 load testing)
+- **Distributed rate limiting** — Redis-backed, atomically-updated token bucket that stays correct across multiple gateway instances (checked by integration tests against real Redis)
 - **Automatic failover** — Ollama unavailable → transparent fallback to Groq, zero client-visible errors
 - **Circuit breaking** — repeated failures trip a circuit breaker; subsequent requests fail fast instead of waiting out real timeouts
 - **Service discovery** — services register with Eureka and locate each other by name, not hardcoded URLs

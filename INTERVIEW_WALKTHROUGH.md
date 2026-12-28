@@ -1,8 +1,8 @@
 # Interview Walkthrough: Distributed AI Gateway
 
-The project in execution order, with the real code and what each part does. Code is from commit `9f636e8` plus your uncommitted `SecurityConfig` import fix. Line numbers are the real ones.
+The project in execution order, with the real code and what each part does. Updated after Steps 0 to 3 of `IMPROVEMENT_PLAN.md`; code and line numbers match the current files.
 
-⚠️ marks a place where the code does **not** do what it appears to. Do not claim these in an interview. Runtime behaviour described here is what the code and frameworks should do; the stack has not been run while writing this.
+⚠️ marks a known weakness. Know these before an interview. The Docker stack has been run end to end with Ollama; fallback to Groq has been tested against fake providers, not yet the real service.
 
 **Contents:** 1 Pitch · 2 Startup · 3 Creating a key · 4 A chat request · 5 Usage tracking · 6 Failures · 7 Supporting files · 8 Interview questions · 9 Cheat sheet
 
@@ -12,7 +12,7 @@ Short names: `G/` = `gateway-service/src/main/java/com/ai/gateway_service/`, `C/
 
 ## 1. The project in 60 seconds
 
-> "It's an LLM gateway built as Spring Boot microservices. Clients send a prompt to one endpoint with an API key. Nginx spreads requests across three gateway instances. Each one checks the key against a SHA-256 hash in Postgres, then applies a token-bucket rate limit stored in Redis, using a Lua script so the three instances can't spend the same token twice. It calls a local Ollama model first and falls back to Groq if that fails, with a Resilience4j circuit breaker on each. Usage goes to a separate cost-tracking service found through Eureka, and configuration comes from a Spring Cloud Config Server."
+> "It's an LLM gateway built as Spring Boot microservices. Clients send a prompt to one endpoint with an API key. Nginx spreads requests across three gateway instances. Each one checks the key against a SHA-256 hash in Postgres, then applies a token-bucket rate limit stored in Redis, using a Lua script so the three instances can't spend the same token twice. It calls a local Ollama model first and falls back to Groq if that fails, with timeouts and a Resilience4j circuit breaker on each. Usage is logged in the background to a separate cost-tracking service found through Eureka, and configuration comes from a Spring Cloud Config Server."
 
 Words to define if asked:
 - **Gateway:** one front door that applies common rules (auth, limits, routing) before calling something else.
@@ -31,22 +31,22 @@ There are two kinds of entry point: `docker compose up` starts the system, and e
 ```yaml
   1  services:
   2    redis:
-  3      image: redis:latest
-  4      ports:
-  5        - "6379:6379"
-  6      networks:
-  7        - gateway-net
-  8
-  9    postgres:
- 10      image: postgres:latest
- 11      environment:
- 12        POSTGRES_USER: postgres
- 13        POSTGRES_PASSWORD: kanav007
- 14        POSTGRES_DB: cost_tracking
- 15      ports:
- 16        - "5432:5432"
- 17      healthcheck:
- 18        test: ["CMD-SHELL", "pg_isready -U postgres"]
+  3      image: redis:8.10.0
+  4      networks:
+  5        - gateway-net
+  6
+  7    postgres:
+  8      image: postgres:18.4
+  9      environment:
+ 10        POSTGRES_USER: ${POSTGRES_USER:-postgres}
+ 11        POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
+ 12        POSTGRES_DB: cost_tracking
+ 13      volumes:
+ 14        # Postgres 18 images keep their data in a version folder under this path
+ 15        - postgres-data:/var/lib/postgresql
+ 16      healthcheck:
+ 17        # $$ passes the variable to the container shell instead of expanding it here
+ 18        test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
  19        interval: 5s
  20        timeout: 5s
  21        retries: 10
@@ -55,167 +55,188 @@ There are two kinds of entry point: `docker compose up` starts the system, and e
 ```
 
 - **1** `services:` each entry becomes one container.
-- **2-7** Redis from the stock image. `"6379:6379"` is *host:container*, so it is reachable from your laptop too. All containers join `gateway-net`, where they find each other by service name.
-- **9-16** Postgres. These variables create the user, password and the `cost_tracking` database on first start.
-- **17-21** Healthcheck: `pg_isready` every 5 s, up to 10 tries. Others can wait for "healthy", not just "started".
+- **2-5** Redis from a **pinned** version, so builds do not change under you. No `ports`, so only containers on `gateway-net` can reach it. They find each other by service name.
+- **7-12** Postgres. These variables create the user, password and the `cost_tracking` database on first start. The password comes from `.env`; `${VAR:?message}` stops compose if it is missing.
+- **13-15** A named volume, so data survives `docker compose down` (`down -v` deletes it).
+- **16-21** Healthcheck: `pg_isready` every 5 s, up to 10 tries. Others can wait for "healthy", not just "started".
 
 **`docker-compose.yml`**
 ```yaml
  25    eureka-server:
  26      build: ./eureka-server
  27      ports:
- 28        - "8761:8761"
- 29      healthcheck:
- 30        test: ["CMD", "wget", "--spider", "-q", "http://localhost:8761/actuator/health"]
- 31        interval: 5s
- 32        timeout: 5s
- 33        retries: 15
- 34        start_period: 20s
- 35      networks:
- 36        - gateway-net
- 37
- 38    config-server:
- 39      build:
- 40        context: .
- 41        dockerfile: config-server/Dockerfile
- 42      restart: on-failure
- 43      ports:
- 44        - "8888:8888"
- 45      volumes:
- 46        - ./config-repo:/config-repo:ro
- 47      environment:
- 48        SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS: file:///config-repo
- 49        EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
- 50      healthcheck:
- 51        test: ["CMD", "wget", "--spider", "-q", "http://localhost:8888/actuator/health"]
- 52        interval: 5s
- 53        timeout: 5s
- 54        retries: 15
- 55        start_period: 20s
- 56      depends_on:
- 57        eureka-server:
- 58          condition: service_healthy
- 59      networks:
- 60        - gateway-net
+ 28        # dashboard, reachable from this machine only
+ 29        - "127.0.0.1:8761:8761"
+ 30      healthcheck:
+ 31        test: ["CMD", "wget", "--spider", "-q", "http://localhost:8761/actuator/health"]
+ 32        interval: 5s
+ 33        timeout: 5s
+ 34        retries: 15
+ 35        start_period: 120s
+ 36      networks:
+ 37        - gateway-net
+ 38
+ 39    config-server:
+ 40      build:
+ 41        context: .
+ 42        dockerfile: config-server/Dockerfile
+ 43      restart: on-failure
+ 44      volumes:
+ 45        - ./config-repo:/config-repo:ro
+ 46      environment:
+ 47        SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS: file:///config-repo
+ 48        EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
+ 49      healthcheck:
+ 50        test: ["CMD", "wget", "--spider", "-q", "http://localhost:8888/actuator/health"]
+ 51        interval: 5s
+ 52        timeout: 5s
+ 53        retries: 15
+ 54        start_period: 120s
+ 55      depends_on:
+ 56        eureka-server:
+ 57          condition: service_healthy
+ 58      networks:
+ 59        - gateway-net
 ```
 
-- **25-28** Eureka is built from `./eureka-server/Dockerfile`.
-- **29-34** Healthy once `/actuator/health` answers. `start_period` gives the JVM 20 s before failures count.
-- **38-41** Config Server builds with the **repo root** as context, because its image also copies `config-repo/`.
-- **42** `restart: on-failure` restarts it if it crashes.
-- **45-46** Mounts `config-repo` read-only, so YAML edits need a restart but no rebuild.
-- **48** Env var overriding the hard-coded Mac path in its `application.yaml`.
-- **49** Tells it where Eureka is. Inside Docker, `localhost` means the container itself.
-- **56-58** Starts only after Eureka is healthy.
+- **27-29** The Eureka dashboard. `127.0.0.1:` means only this machine can open it, not your network.
+- **30-35** Healthy once `/actuator/health` answers. Failures in the first 120 s do not count, because a JVM starts slowly.
+- **39-42** Config Server builds with the **repo root** as context, because its image also copies `config-repo/`.
+- **43** `restart: on-failure` restarts it if it crashes.
+- **44-45** Mounts `config-repo` read-only, so YAML edits need a restart but no rebuild.
+- **47** Env var overriding the hard-coded Mac path in its `application.yaml`.
+- **48** Tells it where Eureka is. Inside Docker, `localhost` means the container itself.
+- **55-57** Starts only after Eureka is healthy.
 
 **`docker-compose.yml`**
 ```yaml
- 62    cost-tracking-service:
- 63      build: ./cost-tracking-service
- 64      restart: on-failure
- 65      ports:
- 66        - "8082:8082"
+ 61    cost-tracking-service:
+ 62      build: ./cost-tracking-service
+ 63      restart: on-failure
+ 64      ports:
+ 65        # used by demo.sh, reachable from this machine only
+ 66        - "127.0.0.1:8082:8082"
  67      environment:
  68        SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/cost_tracking
- 69        EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
- 70        LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
- 71        GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
- 72      depends_on:
- 73        postgres:
- 74          condition: service_healthy
- 75        eureka-server:
+ 69        SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+ 70        SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
+ 71        EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
+ 72        LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
+ 73        GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
+ 74      depends_on:
+ 75        postgres:
  76          condition: service_healthy
- 77        config-server:
+ 77        eureka-server:
  78          condition: service_healthy
- 79      networks:
- 80        - gateway-net
- 81
- 82    gateway-1:
- 83      build: ./gateway-service
- 84      restart: on-failure
- 85      environment:
- 86        SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/cost_tracking
- 87        SPRING_DATA_REDIS_HOST: redis
- 88        SPRING_DATA_REDIS_PORT: 6379
- 89        EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
- 90        GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
- 91        LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
- 92      depends_on:
- 93        redis:
- 94          condition: service_started
- 95        postgres:
- 96          condition: service_healthy
- 97        eureka-server:
- 98          condition: service_healthy
- 99        config-server:
-100          condition: service_healthy
-101        cost-tracking-service:
-102          condition: service_started
-103      networks:
-104        - gateway-net
+ 79        config-server:
+ 80          condition: service_healthy
+ 81      networks:
+ 82        - gateway-net
+ 83
+ 84    gateway-1:
+ 85      build: ./gateway-service
+ 86      restart: on-failure
+ 87      environment:
+ 88        SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/cost_tracking
+ 89        SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+ 90        SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
+ 91        SPRING_DATA_REDIS_HOST: redis
+ 92        SPRING_DATA_REDIS_PORT: 6379
+ 93        EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
+ 94        GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
+ 95        ADMIN_SECRET: ${ADMIN_SECRET:?ADMIN_SECRET is not set}
+ 96        LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
+ 97      depends_on:
+ 98        redis:
+ 99          condition: service_started
+100        postgres:
+101          condition: service_healthy
+102        eureka-server:
+103          condition: service_healthy
+104        config-server:
+105          condition: service_healthy
+106        cost-tracking-service:
+107          condition: service_started
+108      healthcheck:
+109        test: ["CMD", "wget", "--spider", "-q", "http://localhost:9081/actuator/health"]
+110        interval: 5s
+111        timeout: 5s
+112        retries: 15
+113        start_period: 120s
+114      networks:
+115        - gateway-net
 ```
 
-- **62-66** Cost service, published on 8082. ⚠️ Its API has no authentication.
-- **68-69** Database URL and Eureka address, using container names.
-- **70-71** LLM variables it never uses. `${GROQ_API_KEY:?...}` aborts compose if the variable is unset.
-- **72-78** Waits for Postgres, Eureka and Config.
-- **82-91** A gateway. No `ports`, so it is reachable only through Nginx. Line 90 passes your Groq key in; line 91 points at Ollama **on your laptop** (`host.docker.internal`).
-- **92-102** Startup order for the gateway.
+- **64-66** Cost service, published to this machine only. ⚠️ Its API still has no authentication.
+- **68-71** Database address and login, and Eureka's address.
+- **72-73** LLM variables it never uses.
+- **84-96** A gateway. No `ports`, so it is reachable only through Nginx. It gets the database login, your Groq key and the admin secret from `.env`; line 96 points at Ollama **on your laptop** (`host.docker.internal`).
+- **97-107** Startup order for the gateway.
+- **108-113** Healthcheck on port 9081, a separate management port that is never published.
 
-`gateway-2` and `gateway-3` (lines 106-152) are identical copies.
+`gateway-2` and `gateway-3` (lines 117-181) are identical copies.
 
 **`docker-compose.yml`**
 ```yaml
-154    nginx:
-155      image: nginx:latest
-156      ports:
-157        - "80:80"
-158      volumes:
-159        - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-160      depends_on:
-161        - gateway-1
-162        - gateway-2
-163        - gateway-3
-164      networks:
-165        - gateway-net
-166
-167  networks:
-168    gateway-net:
-169      driver: bridge
+183    nginx:
+184      image: nginx:1.31.2
+185      ports:
+186        - "80:80"
+187      volumes:
+188        - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+189      depends_on:
+190        gateway-1:
+191          condition: service_healthy
+192        gateway-2:
+193          condition: service_healthy
+194        gateway-3:
+195          condition: service_healthy
+196      networks:
+197        - gateway-net
+198
+199  networks:
+200    gateway-net:
+201      driver: bridge
+202
+203  volumes:
+204    postgres-data:
 ```
 
-- Nginx is the only public entrance for chat (port 80). Its config file is mounted in.
-- `depends_on` here waits for the gateways to *start*, not to be ready, so early requests can get 502.
-- **167-169** A private bridge network.
+- Nginx is the only public entrance (port 80). Its config file is mounted in.
+- **189-195** It starts only once all three gateways are **healthy**, so early requests do not get a 502.
+- **199-204** A private bridge network and the database volume.
 
 ### 2.2 Dockerfiles
 
 **`gateway-service/Dockerfile`**
 ```dockerfile
-  1  FROM eclipse-temurin:21-jre-alpine
-  2  WORKDIR /app
-  3  COPY target/gateway-service-0.0.1-SNAPSHOT.jar app.jar
-  4  EXPOSE 8081
-  5  ENTRYPOINT ["java", "-jar", "app.jar"]
+  1  # Stage 1: compile the jar from source
+  2  FROM maven:3.9-eclipse-temurin-21 AS build
+  3  WORKDIR /build
+  4  # Dependencies get their own layer, so they are only downloaded again when pom.xml changes
+  5  COPY pom.xml .
+  6  RUN mvn -B dependency:go-offline
+  7  COPY src ./src
+  8  RUN mvn -B package -DskipTests
+  9
+ 10  # Stage 2: run it on a small JRE-only image
+ 11  FROM eclipse-temurin:21-jre-alpine
+ 12  WORKDIR /app
+ 13  COPY --from=build /build/target/gateway-service-0.0.1-SNAPSHOT.jar app.jar
+ 14  EXPOSE 8081
+ 15  ENTRYPOINT ["java", "-jar", "app.jar"]
 ```
 
-1. Base image with a Java 21 runtime on small Alpine Linux.
-2. Working directory `/app`.
-3. Copies the jar **you built beforehand**. ⚠️ Docker does not compile anything, so an old jar means old code.
-4. Documents the port (does not publish it).
-5. The command the container runs: `java -jar app.jar`, which leads to `main`.
+This is a **multi-stage build**: Docker compiles the code itself, so an image can never contain an old jar.
 
-The other services are the same. Config Server's also copies `config-repo` into the image (line 4):
+- **2-3** Stage 1 has Maven and a JDK.
+- **5-6** Copy only `pom.xml` and download dependencies. Docker caches this layer until `pom.xml` changes.
+- **7-8** Copy the source and build. Tests are skipped here because they need Docker themselves.
+- **11-13** Stage 2 starts from a small Java 21 runtime and takes only the jar from stage 1.
+- **14** Documents the port (does not publish it).
+- **15** The command the container runs, which leads to `main`.
 
-**`config-server/Dockerfile`**
-```dockerfile
-  1  FROM eclipse-temurin:21-jre-alpine
-  2  WORKDIR /app
-  3  COPY config-server/target/config-server-0.0.1-SNAPSHOT.jar app.jar
-  4  COPY config-repo /config-repo
-  5  EXPOSE 8888
-  6  ENTRYPOINT ["java", "-jar", "app.jar"]
-```
+The other services are the same. Config Server's also copies `config-repo` into the image.
 
 ### 2.3 Eureka server: the phone book
 
@@ -337,7 +358,7 @@ The other services are the same. Config Server's also copies `config-repo` into 
  32    datasource:
  33      url: jdbc:postgresql://localhost:5432/cost_tracking
  34      username: postgres
- 35      password: kanav007
+ 35      password: ${POSTGRES_PASSWORD}
  36    jpa:
  37      hibernate:
  38        ddl-auto: update
@@ -360,14 +381,14 @@ The other services are the same. Config Server's also copies `config-repo` into 
   2    datasource:
   3      url: jdbc:postgresql://localhost:5432/cost_tracking
   4      username: postgres
-  5      password: kanav007
+  5      password: ${POSTGRES_PASSWORD}
   6    jpa:
   7      hibernate:
   8        ddl-auto: update
   9      show-sql: true
 ```
 
-⚠️ The database password is committed to git.
+The password is a placeholder, so nothing secret is committed. In Docker, `SPRING_DATASOURCE_PASSWORD` overrides it anyway. (An old password is still in the git history, so it must never be reused.)
 
 **Precedence:** environment variable → Config Server → the service's own `application.yaml`. So `localhost:5432` above is replaced by `SPRING_DATASOURCE_URL` in Docker.
 
@@ -391,25 +412,69 @@ The other services are the same. Config Server's also copies `config-repo` into 
  14          max-interval: 10000
  15          multiplier: 1.5
  16        fail-fast: true
- 17    data:
- 18      redis:
- 19        host: localhost
- 20        port: 6379
- 21
- 22  eureka:
- 23    client:
- 24      service-url:
- 25        defaultZone: http://localhost:8761/eureka
- 26    instance:
- 27      prefer-ip-address: true
+ 17    datasource:
+ 18      hikari:
+ 19        # milliseconds; the default of 30s keeps clients waiting when Postgres is down
+ 20        connection-timeout: 5000
+ 21    data:
+ 22      redis:
+ 23        host: localhost
+ 24        port: 6379
+ 25        connect-timeout: 2s
+ 26        timeout: 2s
+ 27
+ 28  eureka:
+ 29    client:
+ 30      service-url:
+ 31        defaultZone: http://localhost:8761/eureka
+ 32    instance:
+ 33      prefer-ip-address: true
+ 34
+ 35  # Required to call /admin endpoints (X-Admin-Secret header). If empty, they are all rejected.
+ 36  admin:
+ 37    secret: ${ADMIN_SECRET:}
+ 38
+ 39  # Timeouts for outgoing calls. A request can try both providers, so keep proxy_read_timeout in
+ 40  # nginx/nginx.conf above twice the llm.http sum. Usage logging runs in the background.
+ 41  llm:
+ 42    http:
+ 43      connect-timeout: 2s
+ 44      read-timeout: 25s
+ 45  internal:
+ 46    http:
+ 47      connect-timeout: 2s
+ 48      read-timeout: 3s
+ 49
+ 50  # Window sizes and thresholds live in the config server; this says which errors do not count
+ 51  resilience4j:
+ 52    circuitbreaker:
+ 53      instances:
+ 54        ollama:
+ 55          ignore-exception-predicate: com.ai.gateway_service.config.RejectedRequestPredicate
+ 56        groq:
+ 57          ignore-exception-predicate: com.ai.gateway_service.config.RejectedRequestPredicate
+ 58
+ 59  # Health endpoint for the container healthcheck, on a port that stays inside the Docker network
+ 60  management:
+ 61    server:
+ 62      port: 9081
+ 63    endpoints:
+ 64      web:
+ 65        exposure:
+ 66          include: health
 ```
 
 - **1-2** Port 8081.
 - **4-6** The name is used to ask for config and to register in Eureka.
 - **7-8** "Before creating beans, fetch my config from this server."
 - **9-16** Retry settings; `fail-fast: true` means stop if config cannot be fetched (Docker then restarts it).
-- **17-20** Redis defaults, overridden to `redis`.
-- **22-27** Eureka address; register by IP rather than hostname.
+- **17-20** Wait at most 5 s for a database connection (the default is 30 s).
+- **21-26** Redis defaults, overridden to `redis`, with 2 s timeouts.
+- **28-33** Eureka address; register by IP rather than hostname.
+- **35-37** The admin secret. The `:` gives an empty default, and empty means every admin request is refused.
+- **41-48** Timeouts for providers (long, because LLMs are slow) and for our own services (short).
+- **51-57** Which errors the breakers ignore (4.7).
+- **60-66** Only the `health` endpoint is exposed, on port 9081.
 
 **`gateway-service/src/main/java/com/ai/gateway_service/GatewayServiceApplication.java`**
 ```java
@@ -424,7 +489,7 @@ The other services are the same. Config Server's also copies `config-repo` into 
  15  }
 ```
 
-`@EnableAsync` lets `@Async` methods run on another thread (⚠️ see 4.8).
+`@EnableAsync` lets `@Async` methods run on another thread (see 4.8).
 
 Then Spring, in this order:
 1. Loads configuration (local file, then Config Server, then environment).
@@ -465,90 +530,182 @@ Then Spring, in this order:
 
 **`G/config/RestTemplateConfig.java`**
 ```java
-  8  @Configuration
-  9  public class RestTemplateConfig {
- 10
- 11      @Bean
- 12      public RestTemplate restTemplate() {
- 13          return new RestTemplate();
- 14      }
- 15
- 16      @Bean
- 17      @LoadBalanced
- 18      public RestTemplate loadBalancedRestTemplate() {
- 19          return new RestTemplate();
- 20      }
- 21  }
+ 12  /**
+ 13   * Every outgoing HTTP call has a timeout. Without one, a hung server holds the request forever
+ 14   * and the failover to the next provider never starts.
+ 15   */
+ 16  @Configuration
+ 17  public class RestTemplateConfig {
+ 18
+ 19      /** Used to call the LLM providers. */
+ 20      @Bean
+ 21      public RestTemplate restTemplate(
+ 22              @Value("${llm.http.connect-timeout:2s}") Duration connectTimeout,
+ 23              @Value("${llm.http.read-timeout:25s}") Duration readTimeout) {
+ 24          return withTimeouts(connectTimeout, readTimeout);
+ 25      }
+ 26
+ 27      /** Used to call our own services through Eureka. Much shorter: they should answer quickly. */
+ 28      @Bean
+ 29      @LoadBalanced
+ 30      public RestTemplate loadBalancedRestTemplate(
+ 31              @Value("${internal.http.connect-timeout:2s}") Duration connectTimeout,
+ 32              @Value("${internal.http.read-timeout:3s}") Duration readTimeout) {
+ 33          return withTimeouts(connectTimeout, readTimeout);
+ 34      }
+ 35
+ 36      private static RestTemplate withTimeouts(Duration connectTimeout, Duration readTimeout) {
+ 37          SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+ 38          factory.setConnectTimeout(connectTimeout);
+ 39          factory.setReadTimeout(readTimeout);
+ 40          return new RestTemplate(factory);
+ 41      }
+ 42  }
 ```
 
 - `RestTemplate` makes outgoing HTTP calls. There are two:
   - the plain one, for Ollama and Groq (real URLs);
   - the `@LoadBalanced` one, where the host in a URL is a **service name** looked up in Eureka.
 - With two beans of one type, Spring chooses by constructor parameter name (`restTemplate`) or by `@Qualifier`.
-- ⚠️ No timeouts are set on either.
+- **36-41** Both get a *connect* timeout (how long to reach the server) and a *read* timeout (how long to wait for data). `RestTemplate` has none by default, so a hung provider would block forever and failover would never start.
 
 ### 2.8 Security setup
 
+There are two main filter chains: one for `/admin/**`, one for everything else. The first whose matcher fits a request handles it.
+
 **`G/security/SecurityConfig.java`**
 ```java
- 16  @Configuration
- 17  @EnableWebSecurity
- 18  public class SecurityConfig {
- 19
- 20      private final ApiKeyAuthFilter apiKeyAuthFilter;
- 21
- 22      public SecurityConfig(ApiKeyAuthFilter apiKeyAuthFilter) {
- 23          this.apiKeyAuthFilter = apiKeyAuthFilter;
- 24      }
- 25
- 26      @Bean
- 27      public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
- 28          http
- 29                  .cors(cors -> cors.configurationSource(corsConfigurationSource()))
- 30                  .csrf(csrf -> csrf.disable())
- 31                  .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
- 32                  .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
- 33                  .addFilterBefore(apiKeyAuthFilter, UsernamePasswordAuthenticationFilter.class);
- 34          return http.build();
- 35      }
+ 23  @Configuration
+ 24  @EnableWebSecurity
+ 25  public class SecurityConfig {
+ 26
+ 27      // Admin endpoints need the admin secret. A client API key does not work here.
+ 28      // securityMatcher matches the decoded path, the same way the controllers are matched,
+ 29      // so an encoded URL such as /%61dmin/keys cannot slip past it.
+ 30      @Bean
+ 31      @Order(1)
+ 32      public SecurityFilterChain adminFilterChain(HttpSecurity http,
+ 33                                                  @Value("${admin.secret:}") String adminSecret) throws Exception {
+ 34          http
+ 35                  .securityMatcher("/admin/**")
+ 36                  .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+ 37                  .csrf(csrf -> csrf.disable())
+ 38                  .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+ 39                  .authorizeHttpRequests(auth -> auth.anyRequest().hasRole("ADMIN"))
+ 40                  .exceptionHandling(errors -> errors.authenticationEntryPoint((request, response, ex) -> {
+ 41                      response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+ 42                      response.setContentType("application/json");
+ 43                      response.getWriter().write("{\"error\":\"invalid_admin_secret\",\"message\":\"A valid "
+ 44                              + AdminSecretFilter.HEADER + " header is required\"}");
+ 45                  }))
+ 46                  .addFilterBefore(new AdminSecretFilter(adminSecret), UsernamePasswordAuthenticationFilter.class);
+ 47          return http.build();
+ 48      }
 ```
 
-- **16-17** A configuration class that switches on Spring Security.
-- **20-24** Constructor injection of your auth filter.
-- **26-27** The `SecurityFilterChain` is the list of filters every request passes before reaching a controller.
-- **29** Apply the CORS rules below.
-- **30** CSRF off. CSRF attacks rely on browsers sending cookies automatically; this API uses a header the caller must add.
-- **31** `STATELESS`: no server session, so any gateway can serve any request.
-- **32** `permitAll()`: Spring Security itself blocks nothing. **Your filter does all the authentication.**
-- **33** Put your filter before the username/password filter's position.
+- **23-24** A configuration class that switches on Spring Security.
+- **31** Lower `@Order` is checked first.
+- **35** This chain only handles `/admin/**`. Matching the *decoded* path matters: `/%61dmin/keys` is also `/admin/keys`.
+- **36** Apply the CORS rules below.
+- **37** CSRF off. CSRF attacks rely on browsers sending cookies automatically; this API uses a header the caller must add.
+- **38** `STATELESS`: no server session, so any gateway can serve any request.
+- **39** Only callers with the `ADMIN` role get through.
+- **40-45** Everyone else gets a 401 in the same JSON shape as other errors.
+- **46** The filter that grants the role.
+
+**`G/security/AdminSecretFilter.java`**
+```java
+ 24  public class AdminSecretFilter extends OncePerRequestFilter {
+ 25
+ 26      public static final String HEADER = "X-Admin-Secret";
+ 27
+ 28      private static final Logger log = LoggerFactory.getLogger(AdminSecretFilter.class);
+ 29
+ 30      private final byte[] adminSecret;
+ 31
+ 32      public AdminSecretFilter(String adminSecret) {
+ 33          if (adminSecret == null || adminSecret.isBlank()) {
+ 34              log.warn("ADMIN_SECRET is not set: every /admin request will be rejected");
+ 35              this.adminSecret = null;
+ 36          } else {
+ 37              this.adminSecret = adminSecret.getBytes(StandardCharsets.UTF_8);
+ 38          }
+ 39      }
+ 40
+ 41      @Override
+ 42      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+ 43              throws ServletException, IOException {
+ 44          String supplied = request.getHeader(HEADER);
+ 45          // MessageDigest.isEqual does not stop at the first wrong byte, so timing does not reveal the secret
+ 46          if (adminSecret != null && supplied != null
+ 47                  && MessageDigest.isEqual(adminSecret, supplied.getBytes(StandardCharsets.UTF_8))) {
+ 48              SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+ 49                      "admin", null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+ 50          }
+ 51          filterChain.doFilter(request, response);
+ 52      }
+ 53  }
+```
+
+- **32-39** With no secret configured, nobody is an admin. It **fails closed**.
+- **44-50** If the `X-Admin-Secret` header matches, mark the request as `ROLE_ADMIN`. It never rejects; the chain above does that.
+- **45-47** `MessageDigest.isEqual` takes the same time wherever the first wrong byte is, so an attacker cannot guess the secret byte by byte from response times.
 
 **`G/security/SecurityConfig.java`**
 ```java
- 37      @Bean
- 38      public CorsConfigurationSource corsConfigurationSource() {
- 39          CorsConfiguration configuration = new CorsConfiguration();
- 40          configuration.setAllowedOrigins(List.of(
- 41                  "http://localhost:5500",
- 42                  "http://127.0.0.1:5500"
- 43          ));
- 44          configuration.setAllowedMethods(List.of(
- 45                  "GET",
- 46                  "POST",
- 47                  "PUT",
- 48                  "DELETE",
- 49                  "OPTIONS"
- 50          ));
- 51          configuration.setAllowedHeaders(List.of(
- 52                  "Authorization",
- 53                  "Content-Type"
- 54          ));
- 55          configuration.setAllowCredentials(false);
- 56          UrlBasedCorsConfigurationSource source =
- 57                  new UrlBasedCorsConfigurationSource();
- 58          source.registerCorsConfiguration("/**", configuration);
- 59          return source;
- 60      }
- 61  }
+ 50      // Everything else: client API keys, checked by ApiKeyAuthFilter
+ 51      @Bean
+ 52      @Order(2)
+ 53      public SecurityFilterChain filterChain(HttpSecurity http,
+ 54                                             ApiKeyRepository apiKeyRepository,
+ 55                                             ApiKeyHasher apiKeyHasher,
+ 56                                             @Qualifier("handlerExceptionResolver")
+ 57                                             HandlerExceptionResolver exceptionResolver) throws Exception {
+ 58          http
+ 59                  .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+ 60                  .csrf(csrf -> csrf.disable())
+ 61                  .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+ 62                  .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+ 63                  .addFilterBefore(new ApiKeyAuthFilter(apiKeyRepository, apiKeyHasher, exceptionResolver),
+ 64                          UsernamePasswordAuthenticationFilter.class);
+ 65          return http.build();
+ 66      }
+```
+
+- **52** Checked second, with no matcher, so it takes everything else.
+- **56-57** Lets the filter turn exceptions into proper responses (4.2).
+- **62** `permitAll()`: Spring Security itself blocks nothing here. **Your filter does all the authentication.**
+- **63-64** The filter is created here and is not a bean, because Spring Boot would also apply a filter bean to every path, including `/admin`.
+
+A third small chain, `G/config/ManagementSecurityConfig.java`, lets the container healthcheck read `/actuator/health` without a key.
+
+**`G/security/SecurityConfig.java`**
+```java
+ 68      @Bean
+ 69      public CorsConfigurationSource corsConfigurationSource() {
+ 70          CorsConfiguration configuration = new CorsConfiguration();
+ 71          configuration.setAllowedOrigins(List.of(
+ 72                  "http://localhost:5500",
+ 73                  "http://127.0.0.1:5500"
+ 74          ));
+ 75          configuration.setAllowedMethods(List.of(
+ 76                  "GET",
+ 77                  "POST",
+ 78                  "PUT",
+ 79                  "DELETE",
+ 80                  "OPTIONS"
+ 81          ));
+ 82          configuration.setAllowedHeaders(List.of(
+ 83                  "Authorization",
+ 84                  "Content-Type"
+ 85          ));
+ 86          configuration.setAllowCredentials(false);
+ 87          UrlBasedCorsConfigurationSource source =
+ 88                  new UrlBasedCorsConfigurationSource();
+ 89          source.registerCorsConfiguration("/**", configuration);
+ 90          return source;
+ 91      }
+ 92  }
 ```
 
 CORS controls which **browser** pages may call the API: here only a page on port 5500, with the listed methods and headers, no cookies, on every path. It does not stop `curl` or other servers.
@@ -558,10 +715,10 @@ CORS controls which **browser** pages may call the API: here only a page on port
 ## 3. Request 1: creating an API key
 
 ```
-curl -X POST http://localhost/admin/keys -d '{"clientName":"demo","rateLimitCapacity":5}' -H "Content-Type: application/json"
+curl -X POST http://localhost/admin/keys -H "X-Admin-Secret: <your-admin-secret>" -H "Content-Type: application/json" -d '{"clientName":"demo","rateLimitCapacity":5}'
 ```
 
-Path: Nginx → security filter chain → `AdminController` → Postgres.
+Path: Nginx → admin filter chain → `AdminController` → Postgres.
 
 ### 3.1 Nginx
 
@@ -579,88 +736,117 @@ Path: Nginx → security filter chain → `AdminController` → Postgres.
  10          listen 80;
  11          location / {
  12              proxy_pass http://gateway_cluster;
- 13              proxy_set_header Host $host;
- 14              proxy_set_header X-Real-IP $remote_addr;
- 15          }
- 16      }
- 17  }
+ 13              proxy_connect_timeout 3s;
+ 14              # Above the gateway's worst case: two provider timeouts (about 54s),
+ 15              # so a slow request gets the gateway's own answer and not an Nginx 504
+ 16              proxy_read_timeout 70s;
+ 17              proxy_set_header Host $host;
+ 18              proxy_set_header X-Real-IP $remote_addr;
+ 19          }
+ 20      }
+ 21  }
 ```
 
 - **2** Required block; defaults are fine.
 - **4-8** The group of three gateways. With nothing else specified, Nginx uses **round robin**.
 - **9-11** Listen on 80 and match every path.
 - **12** Forward to the group.
-- **13-14** Pass along the original host and client IP.
+- **13-16** Timeouts. The read timeout is longer than the gateway's worst case (two providers at 27 s each), so the client gets the gateway's own error, not Nginx's 504.
+- **17-18** Pass along the original host and client IP.
 - Note: this list is static. Nginx does not ask Eureka.
 
-### 3.2 The filter lets `/admin` through
+### 3.2 The admin check
 
-`ApiKeyAuthFilter` (4.2) sees a path starting with `/admin` and passes it on with no check. ⚠️ **Anyone can create keys.**
+The `/admin/**` chain (2.8) needs the right `X-Admin-Secret` header. Otherwise the answer is 401 `invalid_admin_secret` and the controller never runs. A client API key does not work here.
 
 ### 3.3 The request body
 
 **`G/payloads/GenerateKeyRequestDTO.java`**
 ```java
-  3  public class GenerateKeyRequestDTO {
-  4      private String clientName;
-  5      private Double rateLimitCapacity;
-  6
-  7      public String getClientName() { return clientName; }
-  8      public void setClientName(String clientName) { this.clientName = clientName; }
-  9      public Double getRateLimitCapacity() { return rateLimitCapacity; }
- 10      public void setRateLimitCapacity(Double rateLimitCapacity) { this.rateLimitCapacity = rateLimitCapacity; }
- 11  }
+  7  public class GenerateKeyRequestDTO {
+  8      @NotBlank
+  9      @Size(max = 100)
+ 10      private String clientName;
+ 11
+ 12      // Optional. Below 1 the bucket could never hold a whole token.
+ 13      @DecimalMin("1")
+ 14      private Double rateLimitCapacity;
+ 15
+ 16      public String getClientName() { return clientName; }
+ 17      public void setClientName(String clientName) { this.clientName = clientName; }
+ 18      public Double getRateLimitCapacity() { return rateLimitCapacity; }
+ 19      public void setRateLimitCapacity(Double rateLimitCapacity) { this.rateLimitCapacity = rateLimitCapacity; }
+ 20  }
 ```
 
 A DTO is a plain class for data crossing the API. Jackson (the JSON library) creates it and calls the setters.
+
+- **8-9** The name must be present, not blank, and at most 100 characters.
+- **13** If a capacity is given, it must be at least 1.
 
 ### 3.4 The controller
 
 **`G/controller/AdminController.java`**
 ```java
- 17  @RestController
- 18  @RequestMapping("/admin")
- 19  public class AdminController {
- 20      private final ApiKeyRepository apiKeyRepository;
- 21      private final ApiKeyHasher apiKeyHasher;
- 22
- 23      public AdminController(ApiKeyRepository apiKeyRepository, ApiKeyHasher apiKeyHasher) {
- 24          this.apiKeyRepository = apiKeyRepository;
- 25          this.apiKeyHasher = apiKeyHasher;
- 26      }
- 27
- 28      @PostMapping("/keys")
- 29      public ResponseEntity<Map<String, String>> generateKey(@RequestBody GenerateKeyRequestDTO request) {
- 30          SecureRandom random = new SecureRandom();
- 31          byte[] randomBytes = new byte[32];
- 32          random.nextBytes(randomBytes);
- 33          String rawKey = "sk-" + Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+ 21  @RestController
+ 22  @RequestMapping("/admin")
+ 23  public class AdminController {
+ 24      private final ApiKeyRepository apiKeyRepository;
+ 25      private final ApiKeyHasher apiKeyHasher;
+ 26
+ 27      @Value("${ratelimit.capacity}")
+ 28      private double defaultCapacity;
+ 29
+ 30      public AdminController(ApiKeyRepository apiKeyRepository, ApiKeyHasher apiKeyHasher) {
+ 31          this.apiKeyRepository = apiKeyRepository;
+ 32          this.apiKeyHasher = apiKeyHasher;
+ 33      }
  34
- 35          String hashed = apiKeyHasher.hash(rawKey);
- 36
- 37          ApiKey apiKey = new ApiKey(
- 38                  request.getClientName(),
- 39                  hashed,
- 40                  request.getRateLimitCapacity() != null ? request.getRateLimitCapacity() : 5.0
- 41          );
- 42          apiKeyRepository.save(apiKey);
- 43
- 44          // Raw key is returned ONLY here once, it's never retrievable again
- 45          return ResponseEntity.ok(Map.of("apiKey", rawKey, "clientName", request.getClientName()));
- 46      }
- 47  }
+ 35      @PostMapping("/keys")
+ 36      public ResponseEntity<Map<String, String>> generateKey(@Valid @RequestBody GenerateKeyRequestDTO request) {
+ 37          // The client name keys the rate limit and usage history, so two keys must not share it
+ 38          if (apiKeyRepository.existsByClientName(request.getClientName())) {
+ 39              throw new ClientAlreadyExistsException(request.getClientName());
+ 40          }
+ 41
+ 42          SecureRandom random = new SecureRandom();
+ 43          byte[] randomBytes = new byte[32];
+ 44          random.nextBytes(randomBytes);
+ 45          String rawKey = "sk-" + Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+ 46
+ 47          String hashed = apiKeyHasher.hash(rawKey);
+ 48
+ 49          ApiKey apiKey = new ApiKey(
+ 50                  request.getClientName(),
+ 51                  hashed,
+ 52                  request.getRateLimitCapacity() != null ? request.getRateLimitCapacity() : defaultCapacity
+ 53          );
+ 54          try {
+ 55              apiKeyRepository.save(apiKey);
+ 56          } catch (DataIntegrityViolationException e) {
+ 57              // Another request created the same client after the check above
+ 58              if (apiKeyRepository.existsByClientName(request.getClientName())) {
+ 59                  throw new ClientAlreadyExistsException(request.getClientName());
+ 60              }
+ 61              throw e;
+ 62          }
+ 63
+ 64          // Raw key is returned ONLY here once, it's never retrievable again
+ 65          return ResponseEntity.ok(Map.of("apiKey", rawKey, "clientName", request.getClientName()));
+ 66      }
+ 67  }
 ```
 
-- **17-18** `@RestController`: return values are written as JSON. All paths start with `/admin`.
-- **20-26** The repository and hasher are injected.
-- **28-29** Handles `POST /admin/keys`; `@RequestBody` converts the JSON into the DTO.
-- **30-32** 32 random bytes from `SecureRandom`, which is unpredictable, unlike `Random`.
-- **33** Encode as URL-safe text and prefix `sk-`.
-- **35** Hash it.
-- **37-41** Build the entity; capacity defaults to 5.
-- **42** Insert the row.
-- **45** Return the raw key. It is never stored, so this is the only time you can see it.
-- ⚠️ No validation: a missing `clientName` ends in a 500, and names need not be unique.
+- **21-22** `@RestController`: return values are written as JSON. All paths start with `/admin`.
+- **24-33** The repository and hasher are injected; the default capacity comes from config.
+- **35-36** Handles `POST /admin/keys`; `@RequestBody` converts the JSON into the DTO and `@Valid` applies its rules. A broken rule gives a 400.
+- **37-40** The name must be unused, because it identifies the client's rate limit and usage history. A repeat gives a 409.
+- **42-44** 32 random bytes from `SecureRandom`, which is unpredictable, unlike `Random`.
+- **45** Encode as URL-safe text and prefix `sk-`.
+- **47** Hash it.
+- **49-53** Build the entity.
+- **54-62** Insert the row. Two requests could both pass the check on line 38, so the **database constraint** is the real guard; this turns its error into the same 409.
+- **65** Return the raw key. It is never stored, so this is the only time you can see it.
 
 ### 3.5 Hashing
 
@@ -690,51 +876,55 @@ A DTO is a plain class for data crossing the API. Jackson (the JSON library) cre
 **`G/model/ApiKey.java`**
 ```java
   8  @Entity
-  9  @Table(name = "api_keys")
- 10  public class ApiKey {
- 11      @Id
- 12      @GeneratedValue(strategy = GenerationType.UUID)
- 13      private UUID id;
- 14
- 15      @Column(name = "client_name", nullable = false)
- 16      private String clientName;
- 17
- 18      @Column(name = "hashed_key", nullable = false, unique = true)
- 19      private String hashedKey;
- 20
- 21      @Column(name = "rate_limit_capacity", nullable = false)
- 22      private Double rateLimitCapacity = 5.0;
- 23
- 24      @Column(nullable = false)
- 25      private boolean active = true;
- 26
- 27      @Column(name = "created_at", nullable = false)
- 28      private LocalDateTime createdAt = LocalDateTime.now();
- 29
- 30      public ApiKey() {}
+  9  // Declared on the table, not on the column, so that ddl-auto=update also adds it to an existing table
+ 10  @Table(name = "api_keys",
+ 11          uniqueConstraints = @UniqueConstraint(name = "uk_api_keys_client_name", columnNames = "client_name"))
+ 12  public class ApiKey {
+ 13      @Id
+ 14      @GeneratedValue(strategy = GenerationType.UUID)
+ 15      private UUID id;
+ 16
+ 17      @Column(name = "client_name", nullable = false)
+ 18      private String clientName;
+ 19
+ 20      @Column(name = "hashed_key", nullable = false, unique = true)
+ 21      private String hashedKey;
+ 22
+ 23      @Column(name = "rate_limit_capacity", nullable = false)
+ 24      private Double rateLimitCapacity = 5.0;
+ 25
+ 26      @Column(nullable = false)
+ 27      private boolean active = true;
+ 28
+ 29      @Column(name = "created_at", nullable = false)
+ 30      private LocalDateTime createdAt = LocalDateTime.now();
  31
- 32      public ApiKey(String clientName, String hashedKey, Double rateLimitCapacity) {
- 33          this.clientName = clientName;
- 34          this.hashedKey = hashedKey;
- 35          this.rateLimitCapacity = rateLimitCapacity;
- 36      }
+ 32      public ApiKey() {}
+ 33
+ 34      public ApiKey(String clientName, String hashedKey, Double rateLimitCapacity) {
+ 35          this.clientName = clientName;
+ 36          this.hashedKey = hashedKey;
+ 37          this.rateLimitCapacity = rateLimitCapacity;
+ 38      }
 ```
 
-- **8-9** `@Entity`: this class maps to the table `api_keys`.
-- **11-13** Primary key, a generated UUID.
-- **15-28** Columns. `hashed_key` is unique, which also gives it an index. `active` allows disabling a key. The last two fields have defaults.
-- **30** JPA requires a no-argument constructor.
-- **32-36** The constructor the controller uses.
+- **8-11** `@Entity`: this class maps to the table `api_keys`. The unique constraint on `client_name` is declared on the table so that Hibernate also adds it to an existing database.
+- **13-15** Primary key, a generated UUID.
+- **17-30** Columns. `hashed_key` is unique, which also gives it an index. `active` allows disabling a key.
+- **32** JPA requires a no-argument constructor.
+- **34-38** The constructor the controller uses.
 - The rest of the file is getters and setters.
 
 **`G/repository/ApiKeyRepository.java`**
 ```java
   9  public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
  10      Optional<ApiKey> findByHashedKeyAndActiveTrue(String hashedKey);
- 11  }
+ 11
+ 12      boolean existsByClientName(String clientName);
+ 13  }
 ```
 
-You write only an interface. Spring Data generates the implementation: `JpaRepository` gives `save`, `findById` and so on, and the method **name** `findByHashedKeyAndActiveTrue` becomes a query.
+You write only an interface. Spring Data generates the implementation: `JpaRepository` gives `save`, `findById` and so on, and the method **name** `findByHashedKeyAndActiveTrue` becomes a query. `existsByClientName` works the same way.
 
 Roughly the SQL involved:
 ```sql
@@ -762,143 +952,156 @@ As in 3.1.
 
 **`G/security/ApiKeyAuthFilter.java`**
 ```java
- 19  @Component
- 20  public class ApiKeyAuthFilter extends OncePerRequestFilter {
- 21
- 22      private final ApiKeyRepository apiKeyRepository;
- 23      private final ApiKeyHasher apiKeyHasher;
+ 21  // Deliberately not a @Component: Spring Boot would also register it as a servlet filter
+ 22  // for every path, including /admin. SecurityConfig creates it instead.
+ 23  public class ApiKeyAuthFilter extends OncePerRequestFilter {
  24
- 25      public ApiKeyAuthFilter(ApiKeyRepository apiKeyRepository, ApiKeyHasher apiKeyHasher) {
- 26          this.apiKeyRepository = apiKeyRepository;
- 27          this.apiKeyHasher = apiKeyHasher;
- 28      }
- 29
- 30      @Override
- 31      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
- 32          String path = request.getRequestURI(); // path = /admin.. or /v1..
- 33
- 34          if (request.getMethod().equalsIgnoreCase("OPTIONS")) {
- 35              filterChain.doFilter(request, response);
- 36              return;
- 37          }
- 38
- 39          if(path.startsWith("/admin")) {
- 40              filterChain.doFilter(request, response);
- 41              return;
- 42          }
+ 25      private final ApiKeyRepository apiKeyRepository;
+ 26      private final ApiKeyHasher apiKeyHasher;
+ 27      private final HandlerExceptionResolver exceptionResolver;
+ 28
+ 29      public ApiKeyAuthFilter(ApiKeyRepository apiKeyRepository, ApiKeyHasher apiKeyHasher,
+ 30                              HandlerExceptionResolver exceptionResolver) {
+ 31          this.apiKeyRepository = apiKeyRepository;
+ 32          this.apiKeyHasher = apiKeyHasher;
+ 33          this.exceptionResolver = exceptionResolver;
+ 34      }
+ 35
+ 36      @Override
+ 37      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+ 38          if (request.getMethod().equalsIgnoreCase("OPTIONS")) {
+ 39              filterChain.doFilter(request, response);
+ 40              return;
+ 41          }
+ 42
+ 43          String authHeader = request.getHeader("Authorization");
+ 44          if(authHeader == null || !authHeader.startsWith("Bearer ")) {
+ 45              response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+ 46              response.setContentType("application/json");
+ 47              response.getWriter().write("{\"error\":\"missing_api_key\",\"message\":\"Authorization: Bearer <key> header required\"}");
+ 48              return;
+ 49          }
 ```
 
-- **19-20** A bean extending `OncePerRequestFilter`, so it runs once per request.
-- **22-28** Needs the repository and hasher.
-- **30-31** Called for each request. `filterChain.doFilter` means "continue"; returning without it stops the request.
-- **34-37** `OPTIONS` is the browser's CORS preflight, which carries no key.
-- **39-42** ⚠️ Every `/admin` path skips authentication.
+- **23** Extends `OncePerRequestFilter`, so it runs once per request.
+- **25-34** Needs the repository, the hasher and the exception resolver.
+- **36-37** Called for each request. `filterChain.doFilter` means "continue"; returning without it stops the request.
+- **38-41** `OPTIONS` is the browser's CORS preflight, which carries no key.
+- **43-49** No header, or not starting with `Bearer `: write 401 JSON and stop.
 
 **`G/security/ApiKeyAuthFilter.java`**
 ```java
- 44          String authHeader = request.getHeader("Authorization");
- 45          if(authHeader == null || !authHeader.startsWith("Bearer ")) {
- 46              response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
- 47              response.setContentType("application/json");
- 48              response.getWriter().write("{\"error\":\"missing_api_key\",\"message\":\"Authorization: Bearer <key> header required\"}");
- 49              return;
- 50          }
- 51
- 52          String rawKey = authHeader.substring(7);
- 53          String hashedKey = apiKeyHasher.hash(rawKey);
- 54
- 55          Optional<ApiKey> apiKeyOpt = apiKeyRepository.findByHashedKeyAndActiveTrue(hashedKey);
- 56
- 57          if (apiKeyOpt.isEmpty()) {
- 58              response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
- 59              response.setContentType("application/json");
- 60              response.getWriter().write("{\"error\":\"invalid_api_key\",\"message\":\"API key is invalid or inactive\"}");
- 61              return;
- 62          }
- 63          ApiKey apiKey = apiKeyOpt.get();
+ 51          String rawKey = authHeader.substring(7);
+ 52          String hashedKey = apiKeyHasher.hash(rawKey);
+ 53
+ 54          Optional<ApiKey> apiKeyOpt;
+ 55          try {
+ 56              apiKeyOpt = apiKeyRepository.findByHashedKeyAndActiveTrue(hashedKey);
+ 57          } catch (DataAccessException | TransactionException e) {
+ 58              // Exceptions in a filter do not reach GlobalExceptionHandler by themselves
+ 59              if (exceptionResolver.resolveException(request, response, null, e) == null) {
+ 60                  throw e;
+ 61              }
+ 62              return;
+ 63          }
+ 64
+ 65          if (apiKeyOpt.isEmpty()) {
+ 66              response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+ 67              response.setContentType("application/json");
+ 68              response.getWriter().write("{\"error\":\"invalid_api_key\",\"message\":\"API key is invalid or inactive\"}");
+ 69              return;
+ 70          }
+ 71          ApiKey apiKey = apiKeyOpt.get();
 ```
 
-- **44-50** No header, or not starting with `Bearer `: write 401 JSON and stop.
-- **52** Drop the first 7 characters (`"Bearer "`).
-- **53-55** Hash what was sent and look for an active key with that hash. **A database query on every request.**
-- **57-62** Not found: 401.
-- **63** Take the entity out of the `Optional` (a box that may be empty).
+- **51** Drop the first 7 characters (`"Bearer "`).
+- **52-56** Hash what was sent and look for an active key with that hash. **A database query on every request.**
+- **57-63** If Postgres is down, hand the error to `GlobalExceptionHandler` (4.10), which answers 503. Filters run before controllers, so this does not happen by itself.
+- **65-70** Not found: 401.
+- **71** Take the entity out of the `Optional` (a box that may be empty).
 
 **`G/security/ApiKeyAuthFilter.java`**
 ```java
- 65          // Attach the verified client identity to the request so downstream code (controller) can use it
- 66          request.setAttribute("clientId", apiKey.getClientName());
- 67          request.setAttribute("rateLimitCapacity", apiKey.getRateLimitCapacity());
- 68
- 69          UsernamePasswordAuthenticationToken authToken =
- 70                  new UsernamePasswordAuthenticationToken(apiKey.getClientName(), null, List.of());
- 71          SecurityContextHolder.getContext().setAuthentication(authToken);
- 72
- 73          filterChain.doFilter(request, response);
- 74      }
- 75  }
+ 73          // Attach the verified client identity to the request so downstream code (controller) can use it
+ 74          request.setAttribute("clientId", apiKey.getClientName());
+ 75          request.setAttribute("rateLimitCapacity", apiKey.getRateLimitCapacity());
+ 76
+ 77          UsernamePasswordAuthenticationToken authToken =
+ 78                  new UsernamePasswordAuthenticationToken(apiKey.getClientName(), null, List.of());
+ 79          SecurityContextHolder.getContext().setAuthentication(authToken);
+ 80
+ 81          filterChain.doFilter(request, response);
+ 82      }
+ 83  }
 ```
 
-- **66-67** Attach the identity and capacity to this request for later code. ⚠️ `rateLimitCapacity` is set here and **never read**.
-- **69-71** Tell Spring Security who this is. The three-argument constructor marks the token as authenticated; `List.of()` means no roles.
-- **73** Continue to the controller.
+- **74-75** Attach the identity and this key's own limit to the request; the controller reads both.
+- **77-79** Tell Spring Security who this is. The three-argument constructor marks the token as authenticated; `List.of()` means no roles.
+- **81** Continue to the controller.
 
 ### 4.3 The controller
 
 **`G/payloads/ChatRequestDTO.java`**
 ```java
-  3  public class ChatRequestDTO {
-  4      private String prompt;
-  5
-  6      public String getPrompt() { return prompt; }
-  7      public void setPrompt(String prompt) { this.prompt = prompt; }
-  8  }
+  6  public class ChatRequestDTO {
+  7      public static final int MAX_PROMPT_LENGTH = 10_000;
+  8
+  9      @NotBlank
+ 10      @Size(max = MAX_PROMPT_LENGTH)
+ 11      private String prompt;
+ 12
+ 13      public String getPrompt() { return prompt; }
+ 14      public void setPrompt(String prompt) { this.prompt = prompt; }
+ 15  }
 ```
+
+The prompt must not be blank and may have at most 10,000 characters.
 
 **`G/controller/ChatController.java`**
 ```java
- 13  @RestController
- 14  @RequestMapping("/v1")
- 15  public class ChatController {
- 16
- 17      private final ChatService chatService;
- 18      private final RateLimiterService rateLimiterService;
- 19
- 20      public ChatController(ChatService chatService, RateLimiterService rateLimiterService) {
- 21          this.chatService = chatService;
- 22          this.rateLimiterService = rateLimiterService;
- 23      }
- 24
- 25      @PostMapping("/chat")
- 26      public ResponseEntity<ChatResponseDTO> chat(
- 27              @RequestBody ChatRequestDTO request,
- 28              HttpServletRequest httpRequest) {
- 29
- 30          String clientId = (String) httpRequest.getAttribute("clientId");
- 31
- 32          // Rate limiting
- 33          if(!rateLimiterService.allowRequest(clientId)) {
- 34              throw new RateLimitExceededException("Rate limit exceeded for client: " + clientId);
- 35          }
- 36          // handling request
- 37          return ResponseEntity.ok(chatService.handleChat(request, clientId));
- 38      }
- 39  }
+ 14  @RestController
+ 15  @RequestMapping("/v1")
+ 16  public class ChatController {
+ 17
+ 18      private final ChatService chatService;
+ 19      private final RateLimiterService rateLimiterService;
+ 20
+ 21      public ChatController(ChatService chatService, RateLimiterService rateLimiterService) {
+ 22          this.chatService = chatService;
+ 23          this.rateLimiterService = rateLimiterService;
+ 24      }
+ 25
+ 26      @PostMapping("/chat")
+ 27      public ResponseEntity<ChatResponseDTO> chat(
+ 28              @Valid @RequestBody ChatRequestDTO request,
+ 29              HttpServletRequest httpRequest) {
+ 30
+ 31          String clientId = (String) httpRequest.getAttribute("clientId");
+ 32
+ 33          // Rate limiting, with the capacity stored on this client's key
+ 34          Double capacity = (Double) httpRequest.getAttribute("rateLimitCapacity");
+ 35          if(!rateLimiterService.allowRequest(clientId, capacity)) {
+ 36              throw new RateLimitExceededException("Rate limit exceeded for client: " + clientId);
+ 37          }
+ 38          // handling request
+ 39          return ResponseEntity.ok(chatService.handleChat(request, clientId));
+ 40      }
+ 41  }
 ```
 
-- **13-15** Handles paths under `/v1`.
-- **17-23** Depends on two **interfaces**, so implementations can be swapped or mocked.
-- **25-28** `POST /v1/chat`; receives the JSON body and the raw request.
-- **30** Read the identity the filter stored. It comes from the key, so the client cannot fake it.
-- **33-35** Ask the limiter **before** doing expensive work; throw if refused.
-- **37** 200 with whatever the service returns.
+- **14-16** Handles paths under `/v1`.
+- **18-24** Depends on two **interfaces**, so implementations can be swapped or mocked.
+- **26-29** `POST /v1/chat`; `@Valid` rejects a bad body with a 400 before anything else runs, so it costs no token and never reaches a provider.
+- **31** Read the identity the filter stored. It comes from the key, so the client cannot fake it.
+- **34-37** Ask the limiter, with this key's capacity, **before** doing expensive work; throw if refused.
+- **39** 200 with whatever the service returns.
 
 ### 4.4 Rate limiter: service layer
 
 **`G/service/RateLimiterService.java`**
 ```java
   3  public interface RateLimiterService {
-  4      public boolean allowRequest(String clientId);
+  4      public boolean allowRequest(String clientId, double capacity);
   5  }
 ```
 
@@ -914,10 +1117,9 @@ As in 3.1.
  15      }
  16
  17      @Override
- 18      public boolean allowRequest(String clientId) {
- 19          return rateLimiterRedisRepository.tryConsume(clientId);
+ 18      public boolean allowRequest(String clientId, double capacity) {
+ 19          return rateLimiterRedisRepository.tryConsume(clientId, capacity);
  20      }
- 21
 ```
 
 A thin layer: it keeps the controller independent of Redis.
@@ -931,40 +1133,37 @@ A thin layer: it keeps the controller independent of Redis.
  12      private final RedisTemplate<String, String> redisTemplate;
  13      private final DefaultRedisScript<Long> tokenBucketScript;
  14
- 15      @Value("${ratelimit.capacity}")
- 16      private double capacity;
+ 15      @Value("${ratelimit.refill-rate-per-second}")
+ 16      private double refillRatePerSecond;
  17
- 18      @Value("${ratelimit.refill-rate-per-second}")
- 19      private double refillRatePerSecond;
- 20
- 21      public RateLimiterRedisRepository(RedisTemplate<String, String> redisTemplate,
- 22                                        DefaultRedisScript<Long> tokenBucketScript) {
- 23          this.redisTemplate = redisTemplate;
- 24          this.tokenBucketScript = tokenBucketScript;
- 25      }
- 26
- 27      public boolean tryConsume(String clientId) {
- 28          String tokensKey = "ratelimit:" + clientId + ":tokens";
- 29          String lastRefillKey = "ratelimit:" + clientId + ":lastRefill";
- 30
- 31          Long result = redisTemplate.execute(
- 32                  tokenBucketScript,
- 33                  List.of(tokensKey, lastRefillKey),
- 34                  String.valueOf(capacity),
- 35                  String.valueOf(refillRatePerSecond),
- 36                  String.valueOf(System.currentTimeMillis())
- 37          );
- 38
- 39          return result != null && result == 1L; // if both true, return true;
- 40      }
- 41  }
+ 18      public RateLimiterRedisRepository(RedisTemplate<String, String> redisTemplate,
+ 19                                        DefaultRedisScript<Long> tokenBucketScript) {
+ 20          this.redisTemplate = redisTemplate;
+ 21          this.tokenBucketScript = tokenBucketScript;
+ 22      }
+ 23
+ 24      public boolean tryConsume(String clientId, double capacity) {
+ 25          String tokensKey = "ratelimit:" + clientId + ":tokens";
+ 26          String lastRefillKey = "ratelimit:" + clientId + ":lastRefill";
+ 27
+ 28          Long result = redisTemplate.execute(
+ 29                  tokenBucketScript,
+ 30                  List.of(tokensKey, lastRefillKey),
+ 31                  String.valueOf(capacity),
+ 32                  String.valueOf(refillRatePerSecond),
+ 33                  String.valueOf(System.currentTimeMillis())
+ 34          );
+ 35
+ 36          return result != null && result == 1L; // if both true, return true;
+ 37      }
+ 38  }
 ```
 
 - **10** `@Repository`: a data-access bean.
-- **15-19** `@Value` injects settings. ⚠️ One global `capacity` for every client; the per-key value is ignored.
-- **27-29** Two Redis keys per client.
-- **31-37** Run the script. The list becomes `KEYS`, the remaining strings `ARGV`. Spring sends the script's SHA first (`EVALSHA`) and the full text only if Redis does not have it.
-- **39** Allowed only if the script returned 1.
+- **15-16** The refill rate is one setting for everybody; the **capacity** is passed in per client.
+- **24-26** Two Redis keys per client.
+- **28-34** Run the script. The list becomes `KEYS`, the remaining strings `ARGV`. Spring sends the script's SHA first (`EVALSHA`) and the full text only if Redis does not have it.
+- **36** Allowed only if the script returned 1.
 
 ### 4.6 The Lua script
 
@@ -1040,61 +1239,62 @@ Weak points to mention if pressed: the time comes from each gateway's clock (Red
 
 **`G/service/impl/ChatServiceImpl.java`**
 ```java
- 15  @Service
- 16  public class ChatServiceImpl implements ChatService {
- 17      private final List<LlmProviderClient> providerClient;
- 18      private final CostTrackingClient costTrackingClient;
- 19
- 20      @Value("${llm.provider.primary}")
- 21      private String primaryProviderName;
- 22
- 23      public ChatServiceImpl(List<LlmProviderClient> providerClients, CostTrackingClient costTrackingClient) {
- 24          this.providerClient = providerClients;
- 25          this.costTrackingClient = costTrackingClient;
- 26      }
- 27
- 28      @Override
- 29      public ChatResponseDTO handleChat(ChatRequestDTO request) {
- 30          return handleChat(request, "anonymous");
- 31      }
+ 16  @Service
+ 17  public class ChatServiceImpl implements ChatService {
+ 18      private final List<LlmProviderClient> providerClient;
+ 19      private final CostTrackingClient costTrackingClient;
+ 20
+ 21      @Value("${llm.provider.primary}")
+ 22      private String primaryProviderName;
+ 23
+ 24      public ChatServiceImpl(List<LlmProviderClient> providerClients, CostTrackingClient costTrackingClient) {
+ 25          this.providerClient = providerClients;
+ 26          this.costTrackingClient = costTrackingClient;
+ 27      }
+ 28
+ 29      @Override
+ 30      public ChatResponseDTO handleChat(ChatRequestDTO request) {
+ 31          return handleChat(request, "anonymous");
+ 32      }
 ```
 
-- **17** Spring injects **every** `LlmProviderClient` bean into this list.
-- **20-21** `primary` = `ollama`.
-- **28-31** An overload for anonymous use. Nothing calls it.
+- **18** Spring injects **every** `LlmProviderClient` bean into this list.
+- **21-22** `primary` = `ollama`.
+- **29-32** An overload for anonymous use. Nothing calls it.
 
 **`G/service/impl/ChatServiceImpl.java`**
 ```java
- 33      @Override
- 34      public ChatResponseDTO handleChat(ChatRequestDTO request, String clientId) {
- 35          // Order providers so the configured primary is tried first
- 36          List<LlmProviderClient> orderedClients = providerClient.stream()
- 37                  .sorted(Comparator.comparing(c -> !c.getProviderName().equals(primaryProviderName))).toList();
- 38
- 39          RuntimeException lastFailure = null;
- 40
- 41          for (LlmProviderClient client : orderedClients) {
- 42              try {
- 43                  String result = client.sendPrompt(request.getPrompt());
- 44                  logUsageAsync(clientId, client.getProviderName(), "success");
- 45                  return new ChatResponseDTO(result, client.getProviderName());
- 46              } catch (Exception e) {
- 47                  System.err.println("Provider [" + client.getProviderName() + "] failed: " + e.getMessage());
- 48                  lastFailure = new RuntimeException(e);
- 49              }
- 50          }
- 51          logUsageAsync(clientId, "none", "failed");
- 52          throw new RuntimeException("All providers failed", lastFailure);
- 53      }
+ 34      @Override
+ 35      public ChatResponseDTO handleChat(ChatRequestDTO request, String clientId) {
+ 36          // Order providers so the configured primary is tried first
+ 37          List<LlmProviderClient> orderedClients = providerClient.stream()
+ 38                  .sorted(Comparator.comparing(c -> !c.getProviderName().equals(primaryProviderName))).toList();
+ 39
+ 40          RuntimeException lastFailure = null;
+ 41
+ 42          for (LlmProviderClient client : orderedClients) {
+ 43              try {
+ 44                  LlmResponse result = client.sendPrompt(request.getPrompt());
+ 45                  costTrackingClient.logUsage(clientId, client.getProviderName(), result.totalTokens(), "success");
+ 46                  return new ChatResponseDTO(result.content(), client.getProviderName());
+ 47              } catch (Exception e) {
+ 48                  System.err.println("Provider [" + client.getProviderName() + "] failed: " + e.getMessage());
+ 49                  lastFailure = new RuntimeException(e);
+ 50              }
+ 51          }
+ 52          costTrackingClient.logUsage(clientId, "none", null, "failed");
+ 53          throw new AllProvidersFailedException("All providers failed", lastFailure);
+ 54      }
+ 55  }
 ```
 
-- **36-37** Sort by "is this **not** the primary?". `false` sorts before `true`, so the primary comes first.
-- **39** Remember the last error.
-- **41** Try each provider in turn.
-- **43** Send the prompt.
-- **44-45** Success: log usage and return the answer with the provider's name.
-- **46-49** Any failure: print it and move on. **This loop is the failover.**
-- **51-52** All failed: log it and throw. The client gets a 500.
+- **37-38** Sort by "is this **not** the primary?". `false` sorts before `true`, so the primary comes first.
+- **40** Remember the last error.
+- **42** Try each provider in turn.
+- **44** Send the prompt.
+- **45-46** Success: log usage in the background and return the answer with the provider's name.
+- **47-50** Any failure, including a timeout: print it and move on. **This loop is the failover.**
+- **52-53** All failed: log it and throw. The client gets a 503.
 
 **The provider interface** (the Strategy pattern: same operation, interchangeable implementations):
 
@@ -1102,146 +1302,169 @@ Weak points to mention if pressed: the time comes from each gateway's clock (Red
 ```java
   3  public interface LlmProviderClient {
   4
-  5      String sendPrompt(String prompt);
+  5      LlmResponse sendPrompt(String prompt);
   6
   7      String getProviderName();
   8  }
 ```
 
-**`G/client/impl/OllamaProviderClient.java`**
+**`G/client/LlmResponse.java`**
 ```java
- 17  @Component
- 18  public class OllamaProviderClient implements LlmProviderClient {
- 19      private final RestTemplate restTemplate;
- 20
- 21      @Value("${llm.provider.ollama.base-url}")
- 22      private String baseUrl;
- 23
- 24      @Value("${llm.provider.ollama.model}")
- 25      private String model;
- 26
- 27      public OllamaProviderClient(RestTemplate restTemplate) {
- 28          this.restTemplate = restTemplate;
- 29      }
- 30
- 31      @Override
- 32      @CircuitBreaker(name = "ollama")
- 33      public String sendPrompt(String prompt) {
- 34          HttpHeaders headers = new HttpHeaders();
- 35          headers.setContentType(MediaType.APPLICATION_JSON);
- 36
- 37          // Building the json to send to ollama
- 38          Map<String, Object> body = Map.of(
- 39                  "model", model,
- 40                  "messages", List.of(Map.of("role", "user", "content", prompt))
- 41          );
- 42
- 43          // bundles the body and header
- 44          HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
- 45
- 46          ResponseEntity<OllamaChatResponse> response =
- 47                  restTemplate.postForEntity(baseUrl, entity, OllamaChatResponse.class);
- 48
- 49          return response.getBody()
- 50                  .getChoices()
- 51                  .get(0)
- 52                  .getMessage()
- 53                  .getContent();
- 54
- 55      }
- 56
- 57      @Override
- 58      public String getProviderName() {
- 59          return "ollama";
- 60      }
- 61
- 62  }
+  3  /** totalTokens is null when the provider did not report usage. */
+  4  public record LlmResponse(String content, Integer totalTokens) {
+  5  }
 ```
 
-- **19-29** The shared `RestTemplate`, plus URL and model from config.
-- **32** `@CircuitBreaker(name = "ollama")` wraps the method using the settings with that name.
-- **34-35** JSON request headers.
-- **38-41** Body in the OpenAI chat format. `Map.of` rejects `null`, so a missing prompt throws here (⚠️ and should count as a provider failure).
-- **44** Body plus headers.
-- **46-47** POST, and convert the JSON reply into `OllamaChatResponse`. A 4xx or 5xx status throws.
-- **49-53** Return `choices[0].message.content`.
-- **57-60** The name used for sorting and in the response.
+A `record` is a short way to write an immutable data class. It carries the answer and the token count together.
+
+**`G/client/impl/OllamaProviderClient.java`**
+```java
+ 18  @Component
+ 19  public class OllamaProviderClient implements LlmProviderClient {
+ 20      private final RestTemplate restTemplate;
+ 21
+ 22      @Value("${llm.provider.ollama.base-url}")
+ 23      private String baseUrl;
+ 24
+ 25      @Value("${llm.provider.ollama.model}")
+ 26      private String model;
+ 27
+ 28      public OllamaProviderClient(RestTemplate restTemplate) {
+ 29          this.restTemplate = restTemplate;
+ 30      }
+ 31
+ 32      @Override
+ 33      @CircuitBreaker(name = "ollama")
+ 34      public LlmResponse sendPrompt(String prompt) {
+ 35          HttpHeaders headers = new HttpHeaders();
+ 36          headers.setContentType(MediaType.APPLICATION_JSON);
+ 37
+ 38          // Building the json to send to ollama
+ 39          Map<String, Object> body = Map.of(
+ 40                  "model", model,
+ 41                  "messages", List.of(Map.of("role", "user", "content", prompt))
+ 42          );
+ 43
+ 44          // bundles the body and header
+ 45          HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
+ 46
+ 47          ResponseEntity<OllamaChatResponse> response =
+ 48                  restTemplate.postForEntity(baseUrl, entity, OllamaChatResponse.class);
+ 49
+ 50          OllamaChatResponse completion = response.getBody();
+ 51          String content = completion.getChoices()
+ 52                  .get(0)
+ 53                  .getMessage()
+ 54                  .getContent();
+ 55          return new LlmResponse(content, completion.getTotalTokens());
+ 56
+ 57      }
+ 58
+ 59      @Override
+ 60      public String getProviderName() {
+ 61          return "ollama";
+ 62      }
+ 63
+ 64  }
+```
+
+- **20-30** The shared `RestTemplate`, plus URL and model from config.
+- **33** `@CircuitBreaker(name = "ollama")` wraps the method using the settings with that name.
+- **35-36** JSON request headers.
+- **39-42** Body in the OpenAI chat format.
+- **45** Body plus headers.
+- **47-48** POST, and convert the JSON reply into `OllamaChatResponse`. A 4xx or 5xx status throws, and so does a timeout.
+- **50-55** Return `choices[0].message.content` and the token count.
+- **59-62** The name used for sorting and in the response.
 
 **`G/payloads/OllamaChatResponse.java`**
 ```java
-  5  public class OllamaChatResponse {
-  6      private List<Choice> choices;
-  7
-  8      public static class Choice {
-  9          private Message message;
- 10          public Message getMessage() { return message; }
- 11          public void setMessage(Message message) { this.message = message; }
- 12      }
- 13
- 14      public static class Message {
- 15          private String content;
- 16          public String getContent() { return content; }
- 17          public void setContent(String content) { this.content = content; }
- 18      }
- 19
- 20      public List<Choice> getChoices() { return choices; }
- 21      public void setChoices(List<Choice> choices) { this.choices = choices; }
- 22  }
+  7  public class OllamaChatResponse {
+  8      private List<Choice> choices;
+  9      private Usage usage;
+ 10
+ 11      public static class Usage {
+ 12          @JsonProperty("total_tokens")
+ 13          private Integer totalTokens;
+ 14          public Integer getTotalTokens() { return totalTokens; }
+ 15          public void setTotalTokens(Integer totalTokens) { this.totalTokens = totalTokens; }
+ 16      }
+ 17
+ 18      public static class Choice {
+ 19          private Message message;
+ 20          public Message getMessage() { return message; }
+ 21          public void setMessage(Message message) { this.message = message; }
+ 22      }
+ 23
+ 24      public static class Message {
+ 25          private String content;
+ 26          public String getContent() { return content; }
+ 27          public void setContent(String content) { this.content = content; }
+ 28      }
+ 29
+ 30      public List<Choice> getChoices() { return choices; }
+ 31      public void setChoices(List<Choice> choices) { this.choices = choices; }
+ 32      public Usage getUsage() { return usage; }
+ 33      public void setUsage(Usage usage) { this.usage = usage; }
+ 34
+ 35      public Integer getTotalTokens() { return usage != null ? usage.getTotalTokens() : null; }
+ 36  }
 ```
 
-It mirrors only the parts of `{"choices":[{"message":{"content":"..."}}]}` that are needed; other fields are ignored. That includes `usage`, which holds the token counts.
+It mirrors only the parts of the reply that are needed; other fields are ignored. `@JsonProperty` maps the JSON name `total_tokens`. If a provider sends no `usage`, the count is `null`, meaning unknown, rather than a false 0.
 
 **`G/client/impl/GroqProviderClient.java`**
 ```java
- 17  @Component
- 18  public class GroqProviderClient implements LlmProviderClient {
- 19      private final RestTemplate restTemplate;
- 20
- 21      @Value("${llm.provider.groq.api-key}")
- 22      private String apiKey;
- 23
- 24      @Value("${llm.provider.groq.base-url}")
- 25      private String baseUrl;
- 26
- 27      @Value("${llm.provider.groq.model}")
- 28      private String model;
- 29
- 30      public GroqProviderClient(RestTemplate restTemplate) {
- 31          this.restTemplate = restTemplate;
- 32      }
- 33
- 34      @Override
- 35      @CircuitBreaker(name = "groq")
- 36      public String sendPrompt(String prompt) {
- 37          HttpHeaders headers = new HttpHeaders();
- 38          headers.setContentType(MediaType.APPLICATION_JSON);
- 39          headers.setBearerAuth(apiKey);
- 40
- 41          Map<String, Object> body = Map.of(
- 42                  "model", model,
- 43                  "messages", List.of(Map.of("role", "user", "content", prompt))
- 44          );
- 45
- 46          HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
- 47
- 48          ResponseEntity<OllamaChatResponse> response =
- 49                  restTemplate.postForEntity(baseUrl, entity, OllamaChatResponse.class);
- 50
- 51          return response.getBody()
- 52                  .getChoices()
- 53                  .get(0)
- 54                  .getMessage()
- 55                  .getContent();
- 56      }
- 57
- 58      @Override
- 59      public String getProviderName() {
- 60          return "groq";
- 61      }
- 62  }
+ 18  @Component
+ 19  public class GroqProviderClient implements LlmProviderClient {
+ 20      private final RestTemplate restTemplate;
+ 21
+ 22      @Value("${llm.provider.groq.api-key}")
+ 23      private String apiKey;
+ 24
+ 25      @Value("${llm.provider.groq.base-url}")
+ 26      private String baseUrl;
+ 27
+ 28      @Value("${llm.provider.groq.model}")
+ 29      private String model;
+ 30
+ 31      public GroqProviderClient(RestTemplate restTemplate) {
+ 32          this.restTemplate = restTemplate;
+ 33      }
+ 34
+ 35      @Override
+ 36      @CircuitBreaker(name = "groq")
+ 37      public LlmResponse sendPrompt(String prompt) {
+ 38          HttpHeaders headers = new HttpHeaders();
+ 39          headers.setContentType(MediaType.APPLICATION_JSON);
+ 40          headers.setBearerAuth(apiKey);
+ 41
+ 42          Map<String, Object> body = Map.of(
+ 43                  "model", model,
+ 44                  "messages", List.of(Map.of("role", "user", "content", prompt))
+ 45          );
+ 46
+ 47          HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
+ 48
+ 49          ResponseEntity<OllamaChatResponse> response =
+ 50                  restTemplate.postForEntity(baseUrl, entity, OllamaChatResponse.class);
+ 51
+ 52          OllamaChatResponse completion = response.getBody();
+ 53          String content = completion.getChoices()
+ 54                  .get(0)
+ 55                  .getMessage()
+ 56                  .getContent();
+ 57          return new LlmResponse(content, completion.getTotalTokens());
+ 58      }
+ 59
+ 60      @Override
+ 61      public String getProviderName() {
+ 62          return "groq";
+ 63      }
+ 64  }
 ```
 
-Same shape with three differences: an API key (**21-22**), sent as `Authorization: Bearer` (**39**), and its own breaker (**35**). Groq uses the same format, so the response class is reused.
+Same shape with three differences: an API key (**22-23**), sent as `Authorization: Bearer` (**40**), and its own breaker (**36**). Groq uses the same format, so the response class is reused.
 
 **Circuit breaker states** (window 5, threshold 50%, wait 15 s, 2 trial calls):
 
@@ -1254,24 +1477,32 @@ HALF_OPEN --(50% or more fail)--> OPEN
 
 While open, the method is not run: `CallNotPermittedException` is thrown at once, the loop catches it and goes to Groq. The point is to **stop waiting on something known to be broken**. Each gateway has its own breaker state.
 
-### 4.8 Logging usage
+Not every error should count:
 
-**`G/service/impl/ChatServiceImpl.java`**
+**`G/config/RejectedRequestPredicate.java`**
 ```java
- 55      @Async
- 56      protected void logUsageAsync(String clientId, String provider, String status) {
- 57          try {
- 58              costTrackingClient.logUsage(clientId, provider, status);
- 59          } catch (Exception e) {
- 60              System.err.println("Failed to log usage: " + e.getMessage());
- 61          }
- 62      }
- 63  }
+ 13  public class RejectedRequestPredicate implements Predicate<Throwable> {
+ 14
+ 15      // bad request, content too large, unprocessable content
+ 16      private static final Set<Integer> REJECTED_STATUSES = Set.of(400, 413, 422);
+ 17
+ 18      @Override
+ 19      public boolean test(Throwable failure) {
+ 20          return failure instanceof HttpClientErrorException error
+ 21                  && REJECTED_STATUSES.contains(error.getStatusCode().value());
+ 22      }
+ 23  }
 ```
 
-It calls the cost client and swallows errors, so a logging problem never breaks a chat.
+A 400, 413 or 422 means the provider is healthy and refused **this request**. If those counted, one client's bad input could open the breaker for everyone. Timeouts, 5xx, 429, 401 and 404 still count.
 
-⚠️ **`@Async` does nothing here.** Spring implements it with a **proxy**, a wrapper around the bean. `logUsageAsync(...)` on line 44 is really `this.logUsageAsync(...)`, which never passes through the wrapper. So it runs on the request thread and the user waits. The fix is to move `@Async` to a method in another bean.
+### 4.8 Logging usage
+
+`costTrackingClient.logUsage(...)` (lines 45 and 52 above) returns at once; the HTTP call runs on another thread. The code is in 5.1.
+
+**Why it is in another bean.** Spring implements `@Async` with a **proxy**, a wrapper around the bean. An earlier version had an `@Async` method inside `ChatServiceImpl` and called it as `this.logUsageAsync(...)`. That call never passed through the wrapper, so it ran on the request thread and the user waited. Moving `@Async` to `CostTrackingClientImpl`, which is reached through its proxy, fixed it. `AsyncUsageLoggingTest` proves it.
+
+⚠️ If the cost service is down, the record is lost. There is no retry or queue.
 
 ### 4.9 The response
 
@@ -1309,21 +1540,61 @@ Jackson calls the getters and produces:
 
 **`G/exception/GlobalExceptionHandler.java`**
 ```java
- 10  @RestControllerAdvice
- 11  public class GlobalExceptionHandler {
- 12      @ExceptionHandler(RateLimitExceededException.class)
- 13      public ResponseEntity<Map<String, String>> handleRateLimit(RateLimitExceededException ex) {
- 14          return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
- 15                  .body(Map.of("error", "rate_limit_exceeded", "message", ex.getMessage()));
- 16      }
- 17
- 18  }
+ 16  @RestControllerAdvice
+ 17  public class GlobalExceptionHandler {
+ 18      @ExceptionHandler(RateLimitExceededException.class)
+ 19      public ResponseEntity<Map<String, String>> handleRateLimit(RateLimitExceededException ex) {
+ 20          return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+ 21                  .body(Map.of("error", "rate_limit_exceeded", "message", ex.getMessage()));
+ 22      }
+ 23
+ 24      @ExceptionHandler(AllProvidersFailedException.class)
+ 25      public ResponseEntity<Map<String, String>> handleAllProvidersFailed(AllProvidersFailedException ex) {
+ 26          // the cause stays in the logs: it can hold provider URLs and error bodies
+ 27          return unavailable("providers_unavailable", "No LLM provider could answer. Please retry later.");
+ 28      }
+ 29
+ 30      // Redis or Postgres cannot be reached, or did not answer in time
+ 31      @ExceptionHandler({DataAccessResourceFailureException.class, QueryTimeoutException.class,
+ 32              CannotCreateTransactionException.class})
+ 33      public ResponseEntity<Map<String, String>> handleStoreUnavailable(Exception ex) {
+ 34          System.err.println("Data store unavailable: " + ex.getMessage());
+ 35          return unavailable("service_unavailable", "The service is temporarily unavailable. Please retry later.");
+ 36      }
+ 37
+ 38      private ResponseEntity<Map<String, String>> unavailable(String error, String message) {
+ 39          return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+ 40                  .header(HttpHeaders.RETRY_AFTER, "15")
+ 41                  .body(Map.of("error", error, "message", message));
+ 42      }
+ 43
+ 44
+ 45      @ExceptionHandler(ClientAlreadyExistsException.class)
+ 46      public ResponseEntity<Map<String, String>> handleDuplicateClient(ClientAlreadyExistsException ex) {
+ 47          return ResponseEntity.status(HttpStatus.CONFLICT)
+ 48                  .body(Map.of("error", "client_already_exists", "message", ex.getMessage()));
+ 49      }
+ 50
+ 51      @ExceptionHandler(MethodArgumentNotValidException.class)
+ 52      public ResponseEntity<Map<String, String>> handleInvalidRequest(MethodArgumentNotValidException ex) {
+ 53          String message = ex.getBindingResult().getFieldErrors().stream()
+ 54                  .map(error -> error.getField() + " " + error.getDefaultMessage())
+ 55                  .sorted()
+ 56                  .collect(Collectors.joining("; "));
+ 57          return ResponseEntity.badRequest()
+ 58                  .body(Map.of("error", "invalid_request", "message", message));
+ 59      }
+ 60  }
 ```
 
-- A custom unchecked exception.
-- `@RestControllerAdvice` handles exceptions from any controller. This one becomes **429 Too Many Requests** with a JSON body.
-- Only this exception is handled; everything else gets Spring's default error.
-- The filter writes its own 401s because filters run before controllers, outside this handler's reach.
+- **16** `@RestControllerAdvice` handles exceptions from any controller.
+- **18-22** Limit reached: **429 Too Many Requests**.
+- **24-28** No provider answered: **503**. The real cause is not sent, because it can contain internal URLs.
+- **30-36** Redis or Postgres unavailable: **503**.
+- **38-42** `Retry-After: 15` tells clients when to try again. A 503 means "retry later"; a 500 means "bug".
+- **45-49** Duplicate client name: **409 Conflict**.
+- **51-59** Validation failed: **400**, listing the broken fields.
+- The auth filters write their own 401s, because filters run before controllers.
 
 ---
 
@@ -1334,49 +1605,58 @@ Jackson calls the getters and produces:
 **`G/client/CostTrackingClient.java`**
 ```java
   3  public interface CostTrackingClient {
-  4      void logUsage(String clientId, String provider, String status);;
+  4      void logUsage(String clientId, String provider, Integer tokensEstimate, String status);
   5  }
 ```
 
 **`G/client/impl/CostTrackingClientImpl.java`**
 ```java
- 13  @Component
- 14  public class CostTrackingClientImpl implements CostTrackingClient {
- 15
- 16      private final RestTemplate loadBalancedRestTemplate;
+ 15  @Component
+ 16  public class CostTrackingClientImpl implements CostTrackingClient {
  17
- 18      public CostTrackingClientImpl(@Qualifier("loadBalancedRestTemplate") RestTemplate loadBalancedRestTemplate) {
- 19          this.loadBalancedRestTemplate = loadBalancedRestTemplate;
- 20      }
- 21
- 22      @Override
- 23      public void logUsage(String clientId, String provider, String status) {
- 24          // building the json to send as Request Body
- 25          HttpHeaders headers = new HttpHeaders();
- 26          headers.setContentType(MediaType.APPLICATION_JSON);
- 27
- 28          Map<String, Object> body = Map.of(
- 29                  "clientId", clientId,
- 30                  "provider", provider,
- 31                  "tokensEstimate", 0,
- 32                  "status", status
- 33          );
- 34
- 35          HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
- 36
- 37          loadBalancedRestTemplate.postForEntity(
- 38                  "http://cost-tracking-service/internal/usage",
- 39                  entity,
- 40                  Void.class
- 41          );
- 42      }
- 43  }
+ 18      private final RestTemplate loadBalancedRestTemplate;
+ 19
+ 20      public CostTrackingClientImpl(@Qualifier("loadBalancedRestTemplate") RestTemplate loadBalancedRestTemplate) {
+ 21          this.loadBalancedRestTemplate = loadBalancedRestTemplate;
+ 22      }
+ 23
+ 24      // Async works here because callers reach this bean through its Spring proxy
+ 25      @Async
+ 26      @Override
+ 27      public void logUsage(String clientId, String provider, Integer tokensEstimate, String status) {
+ 28          // building the json to send as Request Body
+ 29          HttpHeaders headers = new HttpHeaders();
+ 30          headers.setContentType(MediaType.APPLICATION_JSON);
+ 31
+ 32          // HashMap, because Map.of rejects the null sent for an unknown token count
+ 33          Map<String, Object> body = new HashMap<>();
+ 34          body.put("clientId", clientId);
+ 35          body.put("provider", provider);
+ 36          body.put("tokensEstimate", tokensEstimate);
+ 37          body.put("status", status);
+ 38
+ 39          HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
+ 40
+ 41          try {
+ 42              loadBalancedRestTemplate.postForEntity(
+ 43                      "http://cost-tracking-service/internal/usage",
+ 44                      entity,
+ 45                      Void.class
+ 46              );
+ 47          } catch (Exception e) {
+ 48              // The chat response has already gone out, so a failure is only reported
+ 49              System.err.println("Failed to log usage: " + e.getMessage());
+ 50          }
+ 51      }
+ 52  }
 ```
 
-- **18** `@Qualifier` picks the load-balanced `RestTemplate`.
-- **25-26** JSON headers.
-- **28-33** The body. ⚠️ `tokensEstimate` is always `0`.
-- **37-41** `cost-tracking-service` is not a DNS name you configured here: the load balancer asks Eureka for an instance and substitutes its address.
+- **20** `@Qualifier` picks the load-balanced `RestTemplate`.
+- **25** `@Async`: runs on another thread (4.8).
+- **29-30** JSON headers.
+- **33-37** The body, with the provider's token count. `Map.of` would reject a `null` count, so it is a `HashMap`.
+- **41-46** `cost-tracking-service` is not a DNS name you configured here: the load balancer asks Eureka for an instance and substitutes its address.
+- **47-50** A failure is only printed, so a logging problem never breaks a chat.
 
 ### 5.2 The cost service receives it
 
@@ -1564,16 +1844,19 @@ Example: `GET :8082/usage/demo` → `{"clientId":"demo","totalRequests":3,"provi
 
 | Situation | What happens | Code |
 |---|---|---|
-| No `Authorization` header | 401 `missing_api_key` | filter 45-50 |
-| Wrong or disabled key | 401 `invalid_api_key` | filter 57-62 |
-| Bucket empty | 429 | controller 33-34 |
-| Ollama errors | Groq answers, client sees no error | service 46-49 |
+| No or wrong admin secret | 401 `invalid_admin_secret` | `SecurityConfig` 40-45 |
+| No `Authorization` header | 401 `missing_api_key` | filter 44-49 |
+| Wrong or disabled key | 401 `invalid_api_key` | filter 65-70 |
+| Blank or oversized prompt | 400 `invalid_request` | `ChatRequestDTO` 9-10 |
+| Client name already used | 409 `client_already_exists` | `AdminController` 38-40 |
+| Bucket empty | 429 | controller 35-36 |
+| Ollama errors | Groq answers, client sees no error | service 47-50 |
 | Ollama keeps failing | breaker opens, Groq used at once | 4.7 |
-| Ollama hangs | ⚠️ request hangs, no timeout; Nginx gives up after 60 s by default | |
-| Both providers fail | logged as `none`/`failed`, 500 | service 51-52 |
-| Redis down | 500, requests are refused (fails closed) | |
-| Postgres down | 500 at authentication | |
-| Cost service down | chat succeeds, record lost | service 59-60 |
+| Ollama hangs | times out after 25 s, then Groq answers | 2.7 |
+| Both providers fail | logged as `none`/`failed`, 503 | service 52-53 |
+| Redis down | 503, requests are refused (fails closed) | handler 31-36 |
+| Postgres down | 503 after about 5 s | filter 57-63 |
+| Cost service down | chat succeeds, ⚠️ record lost | `CostTrackingClientImpl` 47-50 |
 
 ---
 
@@ -1591,11 +1874,16 @@ The parent `spring-boot-starter-parent` 4.1.0 fixes library versions; the `sprin
 | `circuitbreaker-resilience4j` | `@CircuitBreaker` |
 | `netflix-eureka-client` | Registration and load balancing |
 | `starter-config` | Reading from Config Server |
+| `starter-validation` | `@Valid`, `@NotBlank` and similar |
+| `starter-actuator` | `/actuator/health` |
 | `starter-test` | JUnit (tests only) |
+| `spring-boot-testcontainers`, `testcontainers-postgresql` | Real Postgres and Redis in throwaway containers (tests only) |
 
 The cost service has web, JPA, Postgres, config and Eureka. The Eureka and Config servers each have their server starter.
 
-`mvnw` and `mvnw.cmd` are generated scripts that download the right Maven version. The test classes are empty `contextLoads` checks.
+`mvnw` and `mvnw.cmd` are generated scripts that download the right Maven version.
+
+The gateway has 40 tests: full HTTP tests against real Postgres and Redis (Testcontainers) with faked providers, failover and breaker tests against a local fake provider that can hang or fail, and admin security tests. The other three services have one `contextLoads` test each. Tests need Docker running.
 
 ### 7.2 `TokenBucket`: unused
 
@@ -1659,7 +1947,7 @@ An in-memory version of the same algorithm. `synchronized` protects it between t
 10 virtual users for 10 seconds with one key. ⚠️ It passes if every reply is 200 **or** 429, so it does not prove the limit is correct.
 
 ### 7.4 `demo.sh` and Postman
-`demo.sh` creates a key, sends chats, triggers the limit and reads usage. ⚠️ It is wrapped in `cat > demo.sh << 'EOF'`, so running it only rewrites the file. The Postman collection holds the same requests.
+`demo.sh` reads `ADMIN_SECRET` from `.env`, creates a key under a new client name, sends chats, triggers the limit and reads usage. The Postman collection has the same requests; set its `adminSecret` variable first.
 
 ---
 
@@ -1679,29 +1967,32 @@ An in-memory version of the same algorithm. `synchronized` protects it between t
 
 **Why Eureka if Nginx lists the gateways by hand?** Only the gateway → cost service call uses discovery. In Kubernetes, built-in service discovery could replace Eureka.
 
-**Why a separate cost service?** So it can fail or scale independently. To be honest about it: today both share one database, and the call is effectively synchronous.
+**Why a separate cost service?** So it can fail or scale independently. To be honest about it: today both share one database. The call runs in the background, so a slow cost service does not slow down chats.
 
 **Is it stateless?** No server sessions; shared state is in Postgres and Redis. The exception is circuit breaker state, which is per instance.
 
-**How would you scale to 10× traffic?** Add timeouts and connection pooling, cache key lookups, make logging truly async, enable virtual threads, add gateway instances, then look at Redis and Postgres.
+**How would you scale to 10× traffic?** Add connection pooling for provider calls, cache key lookups, enable virtual threads, add gateway instances, then look at Redis and Postgres.
 
-**What would you improve?** (Have this ready.) "Timeouts on provider calls, authentication on the admin endpoint, using the per-key limit I already store, making usage logging really async, and adding integration tests."
+**What would you improve?** (Have this ready.) "CI that runs the tests on every push, metrics and proper logging, Flyway instead of Hibernate changing the schema, key expiry and revocation, and a queue so usage records survive a cost service outage."
 
-**Tell me about a bug you found.** `@Async` self-invocation (4.8) is a strong answer. Reproduce and fix it first, so the story is yours.
+**Tell me about a bug you found.** `@Async` self-invocation (4.8) is a strong answer, and there is a test for it. Another: with Postgres down, chat returned a 500 after 31 s even though a 503 handler existed, because the key lookup runs in a filter that the handler does not cover (4.2).
 
-**What should you not claim?** Non-blocking logging, per-client limits, token or cost tracking, or that load testing proved the limiter.
+**Why ignore some errors in the breaker?** See `RejectedRequestPredicate` in 4.7.
+
+**What should you not claim?** Cost in money (only tokens are recorded), guaranteed usage records, that the k6 script proves the limiter (`RateLimitTest` does that), or a live Groq failover until you have run one.
 
 ---
 
 ## 9. Cheat sheet
 
-- **Ports:** Nginx 80 · gateway 8081 · cost 8082 · Eureka 8761 · Config 8888 · Redis 6379 · Postgres 5432
+- **Ports:** Nginx 80 · gateway 8081 · cost 8082 · Eureka 8761 · Config 8888 · Redis 6379 · Postgres 5432 · gateway health 9081 (only 80 is public; 8761 and 8082 are for this machine only)
 - **Flow:** Nginx → filter (hash, Postgres) → controller → Redis Lua → service → Ollama, else Groq → cost service → response
-- **Limits:** capacity 5, refill about 1 per minute
-- **Breaker:** 5-call window, 50%, 15 s open, 2 trial calls
+- **Limits:** capacity per key (default 5), refill about 1 per minute
+- **Breaker:** 5-call window, 50%, 15 s open, 2 trial calls; 400, 413 and 422 do not count
+- **Timeouts:** provider 2 s connect, 25 s read · cost service 2 s and 3 s · Redis 2 s · database connection 5 s · Nginx 70 s
 - **Tables:** `api_keys`, `usage_log`
 - **Endpoints:** `POST /admin/keys`, `POST /v1/chat`, `POST /internal/usage`, `GET /usage/{clientId}`
-- **Status codes:** 200, 401, 429, 500
+- **Status codes:** 200, 400, 401, 409, 429, 503
 - **Patterns:** layered architecture, dependency injection, repository, DTO, strategy, filter chain, circuit breaker, service discovery, central configuration
 
 **Practise:** close this file, draw the flow on paper, and explain each arrow aloud. Then explain the Lua script and the failover loop line by line, since those are the most likely deep questions.
