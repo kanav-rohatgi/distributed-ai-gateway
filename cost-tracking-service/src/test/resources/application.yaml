@@ -1,0 +1,14 @@
+# Replaces the main application.yaml in tests: no Config Server or Eureka
+spring:
+  application:
+    name: cost-tracking-service
+  cloud:
+    config:
+      enabled: false
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+eureka:
+  client:
+    enabled: false

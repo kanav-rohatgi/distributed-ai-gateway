@@ -5,6 +5,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
@@ -40,6 +41,9 @@ abstract class AbstractGatewayTest {
 	static final String OLLAMA = "http://ollama.test/v1/chat/completions";
 	static final String GROQ = "http://groq.test/v1/chat/completions";
 	static final String USAGE_URL = "http://cost-tracking-service/internal/usage";
+
+	@Value("${admin.secret}")
+	String adminSecret;
 
 	@LocalServerPort
 	int port;
@@ -116,6 +120,9 @@ abstract class AbstractGatewayTest {
 				.header("Content-Type", "application/json")
 				.timeout(Duration.ofSeconds(30))
 				.POST(HttpRequest.BodyPublishers.ofString(body));
+		if (path.startsWith("/admin")) {
+			request.header("X-Admin-Secret", adminSecret);
+		}
 		if (key != null) {
 			request.header("Authorization", "Bearer " + key);
 		}

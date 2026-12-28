@@ -24,7 +24,7 @@ import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.autoconfigure.aop.AopAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -71,7 +71,8 @@ class ProviderResilienceTest {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         YamlPropertiesFactoryBean yaml = new YamlPropertiesFactoryBean();
-        yaml.setResources(new ClassPathResource("application.yaml"));
+        // by path, because src/test/resources/application.yaml hides the real one on the classpath
+        yaml.setResources(new FileSystemResource("src/main/resources/application.yaml"));
         yaml.getObject().forEach((key, value) -> {
             String name = key.toString();
             // the read timeout is shortened above to keep the test fast

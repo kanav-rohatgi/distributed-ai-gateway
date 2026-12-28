@@ -11,8 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
@@ -38,7 +38,8 @@ class AdminAuthTest {
     private static final String SECRET = "test-admin-secret";
     private static final String CLIENT_KEY = "sk-valid-client-key";
 
-    @Configuration
+    // @TestConfiguration, so that component scanning in the full-context tests skips it
+    @TestConfiguration
     @EnableWebMvc
     @Import({SecurityConfig.class, AdminController.class, ApiKeyHasher.class})
     static class TestConfig {
@@ -48,6 +49,7 @@ class AdminAuthTest {
         }
     }
 
+    @TestPropertySource(properties = "ratelimit.capacity=5")
     abstract static class Base {
         @Autowired
         WebApplicationContext context;

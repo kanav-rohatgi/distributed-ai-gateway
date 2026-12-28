@@ -6,19 +6,19 @@ import org.springframework.context.annotation.Bean;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** Real Postgres and Redis in throwaway containers. Needs a running Docker daemon. */
+/** Real Postgres and Redis (same versions as docker-compose.yml) in throwaway containers. Needs a running Docker daemon. */
 @TestConfiguration(proxyBeanMethods = false)
 class TestInfrastructure {
 
 	@Bean
 	@ServiceConnection
 	PostgreSQLContainer postgres() {
-		return new PostgreSQLContainer("postgres:16");
+		return new PostgreSQLContainer("postgres:18.4");
 	}
 
 	@Bean
 	@ServiceConnection(name = "redis")
 	GenericContainer<?> redis() {
-		return new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+		return new GenericContainer<>("redis:8.10.0").withExposedPorts(6379);
 	}
 }

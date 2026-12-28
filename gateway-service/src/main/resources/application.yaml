@@ -32,8 +32,8 @@ eureka:
 admin:
   secret: ${ADMIN_SECRET:}
 
-# Timeouts for outgoing calls. A request can try both providers and then log usage, so keep
-# proxy_read_timeout in nginx/nginx.conf above the sum of all of these.
+# Timeouts for outgoing calls. A request can try both providers, so keep proxy_read_timeout in
+# nginx/nginx.conf above twice the llm.http sum. Usage logging runs in the background.
 llm:
   http:
     connect-timeout: 2s

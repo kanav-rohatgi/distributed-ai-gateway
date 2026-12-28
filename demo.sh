@@ -2,6 +2,8 @@
 set -e
 BASE_URL="http://localhost"
 COST_TRACKING_URL="http://localhost:8082"
+# Client names are unique and the database survives restarts, so each run uses a new one
+CLIENT_NAME="demo-client-$(date +%s)"
 
 # Take ADMIN_SECRET from the environment, or else from .env next to this script
 ENV_FILE="$(dirname "$0")/.env"
@@ -14,7 +16,7 @@ echo "=== 1. Generating API key ==="
 RESPONSE=$(curl -s -X POST "$BASE_URL/admin/keys" \
   -H "X-Admin-Secret: $ADMIN_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"clientName": "demo-client", "rateLimitCapacity": 5}')
+  -d "{\"clientName\": \"$CLIENT_NAME\", \"rateLimitCapacity\": 5}")
 echo "$RESPONSE"
 API_KEY=$(echo "$RESPONSE" | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
 [ -z "$API_KEY" ] && echo "Failed to get API key" && exit 1
@@ -24,7 +26,7 @@ echo ""
 echo "=== 2. Cost Tracking Service — direct health check ==="
 curl -s -X POST "$COST_TRACKING_URL/internal/usage" \
   -H "Content-Type: application/json" \
-  -d '{"clientId": "demo-client", "provider": "test", "tokensEstimate": 1, "status": "success"}'
+  -d "{\"clientId\": \"$CLIENT_NAME\", \"provider\": \"test\", \"tokensEstimate\": 1, \"status\": \"success\"}"
 echo " (expect empty 200 OK — if this errors, cost-tracking-service is down)"
 
 echo ""
@@ -52,7 +54,7 @@ echo "Expected: first ~5 succeed, rest return 429"
 echo ""
 echo "=== 6. Verify usage was actually logged ==="
 sleep 2
-curl -s "$COST_TRACKING_URL/usage/demo-client"
+curl -s "$COST_TRACKING_URL/usage/$CLIENT_NAME"
 echo ""
 echo "(expect totalRequests to roughly match successful chats above)"
 

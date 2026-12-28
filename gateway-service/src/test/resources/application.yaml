@@ -25,6 +25,9 @@ llm:
       base-url: http://groq.test/v1/chat/completions
       model: test-model
 
+admin:
+  secret: test-admin-secret
+
 ratelimit:
   capacity: 5
   # low enough that nothing refills while a test runs

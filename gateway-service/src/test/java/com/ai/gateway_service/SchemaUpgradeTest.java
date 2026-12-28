@@ -22,7 +22,7 @@ class SchemaUpgradeTest {
 		@Bean
 		@ServiceConnection
 		PostgreSQLContainer postgres() {
-			return new PostgreSQLContainer("postgres:16")
+			return new PostgreSQLContainer("postgres:18.4")
 					.withInitScript("schema-before-unique-client-name.sql");
 		}
 	}
