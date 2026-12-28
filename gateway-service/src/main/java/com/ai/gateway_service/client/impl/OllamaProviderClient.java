@@ -1,6 +1,7 @@
 package com.ai.gateway_service.client.impl;
 
 import com.ai.gateway_service.client.LlmProviderClient;
+import com.ai.gateway_service.client.LlmResponse;
 import com.ai.gateway_service.payloads.OllamaChatResponse;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import org.springframework.http.HttpEntity;
@@ -30,7 +31,7 @@ public class OllamaProviderClient implements LlmProviderClient {
 
     @Override
     @CircuitBreaker(name = "ollama")
-    public String sendPrompt(String prompt) {
+    public LlmResponse sendPrompt(String prompt) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
@@ -46,11 +47,12 @@ public class OllamaProviderClient implements LlmProviderClient {
         ResponseEntity<OllamaChatResponse> response =
                 restTemplate.postForEntity(baseUrl, entity, OllamaChatResponse.class);
 
-        return response.getBody()
-                .getChoices()
+        OllamaChatResponse completion = response.getBody();
+        String content = completion.getChoices()
                 .get(0)
                 .getMessage()
                 .getContent();
+        return new LlmResponse(content, completion.getTotalTokens());
 
     }
 

@@ -1,6 +1,7 @@
 package com.ai.gateway_service.client.impl;
 
 import com.ai.gateway_service.client.LlmProviderClient;
+import com.ai.gateway_service.client.LlmResponse;
 import com.ai.gateway_service.payloads.OllamaChatResponse;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,7 +34,7 @@ public class GroqProviderClient implements LlmProviderClient {
 
     @Override
     @CircuitBreaker(name = "groq")
-    public String sendPrompt(String prompt) {
+    public LlmResponse sendPrompt(String prompt) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(apiKey);
@@ -48,11 +49,12 @@ public class GroqProviderClient implements LlmProviderClient {
         ResponseEntity<OllamaChatResponse> response =
                 restTemplate.postForEntity(baseUrl, entity, OllamaChatResponse.class);
 
-        return response.getBody()
-                .getChoices()
+        OllamaChatResponse completion = response.getBody();
+        String content = completion.getChoices()
                 .get(0)
                 .getMessage()
                 .getContent();
+        return new LlmResponse(content, completion.getTotalTokens());
     }
 
     @Override

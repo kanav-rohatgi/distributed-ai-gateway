@@ -9,6 +9,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
+import java.util.HashMap;
 import java.util.Map;
 
 @Component
@@ -23,17 +24,17 @@ public class CostTrackingClientImpl implements CostTrackingClient {
     // Async works here because callers reach this bean through its Spring proxy
     @Async
     @Override
-    public void logUsage(String clientId, String provider, String status) {
+    public void logUsage(String clientId, String provider, Integer tokensEstimate, String status) {
         // building the json to send as Request Body
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
-        Map<String, Object> body = Map.of(
-                "clientId", clientId,
-                "provider", provider,
-                "tokensEstimate", 0,
-                "status", status
-        );
+        // HashMap, because Map.of rejects the null sent for an unknown token count
+        Map<String, Object> body = new HashMap<>();
+        body.put("clientId", clientId);
+        body.put("provider", provider);
+        body.put("tokensEstimate", tokensEstimate);
+        body.put("status", status);
 
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
 

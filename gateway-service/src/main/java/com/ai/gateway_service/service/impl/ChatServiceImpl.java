@@ -2,6 +2,7 @@ package com.ai.gateway_service.service.impl;
 
 import com.ai.gateway_service.client.CostTrackingClient;
 import com.ai.gateway_service.client.LlmProviderClient;
+import com.ai.gateway_service.client.LlmResponse;
 import com.ai.gateway_service.payloads.ChatRequestDTO;
 import com.ai.gateway_service.payloads.ChatResponseDTO;
 import com.ai.gateway_service.service.ChatService;
@@ -39,15 +40,15 @@ public class ChatServiceImpl implements ChatService {
 
         for (LlmProviderClient client : orderedClients) {
             try {
-                String result = client.sendPrompt(request.getPrompt());
-                costTrackingClient.logUsage(clientId, client.getProviderName(), "success");
-                return new ChatResponseDTO(result, client.getProviderName());
+                LlmResponse result = client.sendPrompt(request.getPrompt());
+                costTrackingClient.logUsage(clientId, client.getProviderName(), result.totalTokens(), "success");
+                return new ChatResponseDTO(result.content(), client.getProviderName());
             } catch (Exception e) {
                 System.err.println("Provider [" + client.getProviderName() + "] failed: " + e.getMessage());
                 lastFailure = new RuntimeException(e);
             }
         }
-        costTrackingClient.logUsage(clientId, "none", "failed");
+        costTrackingClient.logUsage(clientId, "none", null, "failed");
         throw new RuntimeException("All providers failed", lastFailure);
     }
 }
