@@ -83,13 +83,41 @@ sequenceDiagram
 
 ```bash
 cp .env.example .env
-# edit .env, set GROQ_API_KEY
+# edit .env, set GROQ_API_KEY, POSTGRES_PASSWORD and ADMIN_SECRET
 
 docker-compose up --build
 ```
 
-- Eureka dashboard: http://localhost:8761
+- Eureka dashboard: http://localhost:8761 (this machine only)
 - Gateway (via Nginx): http://localhost
+
+Postgres, Redis and the Config Server are not published to the host. To look inside the database, use `docker compose exec postgres psql -U postgres -d cost_tracking`.
+
+### Environment variables
+
+Set these in `.env`:
+
+| Variable | Required | Used for |
+|---|---|---|
+| `GROQ_API_KEY` | yes | Groq fallback provider |
+| `POSTGRES_PASSWORD` | yes | Database password |
+| `POSTGRES_USER` | no (`postgres`) | Database user |
+| `ADMIN_SECRET` | yes | Secret for the `/admin/**` endpoints (Spring property `admin.secret`) |
+
+`docker-compose.yml` passes them to the containers. The gateway and cost tracking services get the database credentials as `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`, which override anything in `config-repo/`, so no password needs to be committed there. The gateways get `ADMIN_SECRET`.
+
+Postgres data is kept in the `postgres-data` volume, so it survives `docker compose down` (`down -v` deletes it). The password is only applied when that volume is first created.
+
+### When things fail
+
+| Situation | What happens |
+|---|---|
+| A provider is down or hangs | The call times out (2s to connect, 25s to answer) and the next provider is tried |
+| A provider keeps failing (timeouts, 5xx, 429) | Its circuit breaker opens and it is skipped for a while |
+| A provider rejects one request (400, 413, 422) | Not counted against the breaker |
+| All providers fail, or Redis is unreachable | `503` with a `Retry-After` header |
+
+Each gateway serves `/actuator/health` on port 9081, inside the Docker network only; Nginx starts once all three are healthy.
 
 **Generate an API key:**
 ```bash
