@@ -38,3 +38,12 @@ internal:
   http:
     connect-timeout: 2s
     read-timeout: 3s
+
+# Window sizes and thresholds live in the config server; this says which errors do not count
+resilience4j:
+  circuitbreaker:
+    instances:
+      ollama:
+        ignore-exception-predicate: com.ai.gateway_service.config.RejectedRequestPredicate
+      groq:
+        ignore-exception-predicate: com.ai.gateway_service.config.RejectedRequestPredicate
