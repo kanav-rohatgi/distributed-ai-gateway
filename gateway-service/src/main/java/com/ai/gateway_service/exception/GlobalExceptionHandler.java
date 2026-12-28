@@ -1,5 +1,8 @@
 package com.ai.gateway_service.exception;
 
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -13,6 +16,25 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, String>> handleRateLimit(RateLimitExceededException ex) {
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .body(Map.of("error", "rate_limit_exceeded", "message", ex.getMessage()));
+    }
+
+    @ExceptionHandler(AllProvidersFailedException.class)
+    public ResponseEntity<Map<String, String>> handleAllProvidersFailed(AllProvidersFailedException ex) {
+        // the cause stays in the logs: it can hold provider URLs and error bodies
+        return unavailable("providers_unavailable", "No LLM provider could answer. Please retry later.");
+    }
+
+    // Redis or Postgres cannot be reached, or did not answer in time
+    @ExceptionHandler({DataAccessResourceFailureException.class, QueryTimeoutException.class})
+    public ResponseEntity<Map<String, String>> handleStoreUnavailable(Exception ex) {
+        System.err.println("Data store unavailable: " + ex.getMessage());
+        return unavailable("service_unavailable", "The service is temporarily unavailable. Please retry later.");
+    }
+
+    private ResponseEntity<Map<String, String>> unavailable(String error, String message) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, "15")
+                .body(Map.of("error", error, "message", message));
     }
 
 }

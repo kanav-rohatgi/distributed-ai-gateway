@@ -2,6 +2,7 @@ package com.ai.gateway_service.service.impl;
 
 import com.ai.gateway_service.client.CostTrackingClient;
 import com.ai.gateway_service.client.LlmProviderClient;
+import com.ai.gateway_service.exception.AllProvidersFailedException;
 import com.ai.gateway_service.payloads.ChatRequestDTO;
 import com.ai.gateway_service.payloads.ChatResponseDTO;
 import com.ai.gateway_service.service.ChatService;
@@ -49,7 +50,7 @@ public class ChatServiceImpl implements ChatService {
             }
         }
         logUsageAsync(clientId, "none", "failed");
-        throw new RuntimeException("All providers failed", lastFailure);
+        throw new AllProvidersFailedException("All providers failed", lastFailure);
     }
 
     @Async
