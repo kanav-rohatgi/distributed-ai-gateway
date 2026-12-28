@@ -6,7 +6,9 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
-@Table(name = "api_keys")
+// Declared on the table, not on the column, so that ddl-auto=update also adds it to an existing table
+@Table(name = "api_keys",
+        uniqueConstraints = @UniqueConstraint(name = "uk_api_keys_client_name", columnNames = "client_name"))
 public class ApiKey {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

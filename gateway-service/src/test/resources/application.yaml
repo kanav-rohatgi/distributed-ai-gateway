@@ -1,0 +1,41 @@
+# Replaces the main application.yaml in tests: no Config Server or Eureka,
+# and the settings that normally come from config-repo are given here.
+spring:
+  application:
+    name: gateway-service
+  cloud:
+    config:
+      enabled: false
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+eureka:
+  client:
+    enabled: false
+
+llm:
+  provider:
+    primary: ollama
+    ollama:
+      base-url: http://ollama.test/v1/chat/completions
+      model: test-model
+    groq:
+      api-key: test-key
+      base-url: http://groq.test/v1/chat/completions
+      model: test-model
+
+ratelimit:
+  capacity: 5
+  # low enough that nothing refills while a test runs
+  refill-rate-per-second: 0.0001
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      ollama:
+        sliding-window-size: 5
+        failure-rate-threshold: 50
+      groq:
+        sliding-window-size: 5
+        failure-rate-threshold: 50

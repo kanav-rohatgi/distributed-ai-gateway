@@ -15,8 +15,8 @@ public class RateLimiterServiceImpl implements RateLimiterService {
     }
 
     @Override
-    public boolean allowRequest(String clientId) {
-        return rateLimiterRedisRepository.tryConsume(clientId);
+    public boolean allowRequest(String clientId, double capacity) {
+        return rateLimiterRedisRepository.tryConsume(clientId, capacity);
     }
 
 

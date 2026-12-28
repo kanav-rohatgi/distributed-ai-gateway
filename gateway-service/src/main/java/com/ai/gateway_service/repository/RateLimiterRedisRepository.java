@@ -12,9 +12,6 @@ public class RateLimiterRedisRepository {
     private final RedisTemplate<String, String> redisTemplate;
     private final DefaultRedisScript<Long> tokenBucketScript;
 
-    @Value("${ratelimit.capacity}")
-    private double capacity;
-
     @Value("${ratelimit.refill-rate-per-second}")
     private double refillRatePerSecond;
 
@@ -24,7 +21,7 @@ public class RateLimiterRedisRepository {
         this.tokenBucketScript = tokenBucketScript;
     }
 
-    public boolean tryConsume(String clientId) {
+    public boolean tryConsume(String clientId, double capacity) {
         String tokensKey = "ratelimit:" + clientId + ":tokens";
         String lastRefillKey = "ratelimit:" + clientId + ":lastRefill";
 
