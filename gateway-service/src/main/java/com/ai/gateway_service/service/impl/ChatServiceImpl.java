@@ -6,7 +6,6 @@ import com.ai.gateway_service.payloads.ChatRequestDTO;
 import com.ai.gateway_service.payloads.ChatResponseDTO;
 import com.ai.gateway_service.service.ChatService;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.util.Comparator;
@@ -41,23 +40,14 @@ public class ChatServiceImpl implements ChatService {
         for (LlmProviderClient client : orderedClients) {
             try {
                 String result = client.sendPrompt(request.getPrompt());
-                logUsageAsync(clientId, client.getProviderName(), "success");
+                costTrackingClient.logUsage(clientId, client.getProviderName(), "success");
                 return new ChatResponseDTO(result, client.getProviderName());
             } catch (Exception e) {
                 System.err.println("Provider [" + client.getProviderName() + "] failed: " + e.getMessage());
                 lastFailure = new RuntimeException(e);
             }
         }
-        logUsageAsync(clientId, "none", "failed");
+        costTrackingClient.logUsage(clientId, "none", "failed");
         throw new RuntimeException("All providers failed", lastFailure);
-    }
-
-    @Async
-    protected void logUsageAsync(String clientId, String provider, String status) {
-        try {
-            costTrackingClient.logUsage(clientId, provider, status);
-        } catch (Exception e) {
-            System.err.println("Failed to log usage: " + e.getMessage());
-        }
     }
 }

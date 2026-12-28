@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
@@ -19,6 +20,8 @@ public class CostTrackingClientImpl implements CostTrackingClient {
         this.loadBalancedRestTemplate = loadBalancedRestTemplate;
     }
 
+    // Async works here because callers reach this bean through its Spring proxy
+    @Async
     @Override
     public void logUsage(String clientId, String provider, String status) {
         // building the json to send as Request Body
@@ -34,10 +37,15 @@ public class CostTrackingClientImpl implements CostTrackingClient {
 
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
 
-        loadBalancedRestTemplate.postForEntity(
-                "http://cost-tracking-service/internal/usage",
-                entity,
-                Void.class
-        );
+        try {
+            loadBalancedRestTemplate.postForEntity(
+                    "http://cost-tracking-service/internal/usage",
+                    entity,
+                    Void.class
+            );
+        } catch (Exception e) {
+            // The chat response has already gone out, so a failure is only reported
+            System.err.println("Failed to log usage: " + e.getMessage());
+        }
     }
 }
