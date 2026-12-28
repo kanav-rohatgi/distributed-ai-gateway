@@ -7,9 +7,12 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 import java.io.IOException;
 import java.util.List;
@@ -21,10 +24,13 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
 
     private final ApiKeyRepository apiKeyRepository;
     private final ApiKeyHasher apiKeyHasher;
+    private final HandlerExceptionResolver exceptionResolver;
 
-    public ApiKeyAuthFilter(ApiKeyRepository apiKeyRepository, ApiKeyHasher apiKeyHasher) {
+    public ApiKeyAuthFilter(ApiKeyRepository apiKeyRepository, ApiKeyHasher apiKeyHasher,
+                            HandlerExceptionResolver exceptionResolver) {
         this.apiKeyRepository = apiKeyRepository;
         this.apiKeyHasher = apiKeyHasher;
+        this.exceptionResolver = exceptionResolver;
     }
 
     @Override
@@ -45,7 +51,16 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         String rawKey = authHeader.substring(7);
         String hashedKey = apiKeyHasher.hash(rawKey);
 
-        Optional<ApiKey> apiKeyOpt = apiKeyRepository.findByHashedKeyAndActiveTrue(hashedKey);
+        Optional<ApiKey> apiKeyOpt;
+        try {
+            apiKeyOpt = apiKeyRepository.findByHashedKeyAndActiveTrue(hashedKey);
+        } catch (DataAccessException | TransactionException e) {
+            // Exceptions in a filter do not reach GlobalExceptionHandler by themselves
+            if (exceptionResolver.resolveException(request, response, null, e) == null) {
+                throw e;
+            }
+            return;
+        }
 
         if (apiKeyOpt.isEmpty()) {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);

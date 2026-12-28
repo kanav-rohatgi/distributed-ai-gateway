@@ -5,6 +5,7 @@ import java.util.List;
 import com.ai.gateway_service.repository.ApiKeyRepository;
 import com.ai.gateway_service.util.ApiKeyHasher;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -17,6 +18,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 @Configuration
 @EnableWebSecurity
@@ -50,13 +52,15 @@ public class SecurityConfig {
     @Order(2)
     public SecurityFilterChain filterChain(HttpSecurity http,
                                            ApiKeyRepository apiKeyRepository,
-                                           ApiKeyHasher apiKeyHasher) throws Exception {
+                                           ApiKeyHasher apiKeyHasher,
+                                           @Qualifier("handlerExceptionResolver")
+                                           HandlerExceptionResolver exceptionResolver) throws Exception {
         http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
-                .addFilterBefore(new ApiKeyAuthFilter(apiKeyRepository, apiKeyHasher),
+                .addFilterBefore(new ApiKeyAuthFilter(apiKeyRepository, apiKeyHasher, exceptionResolver),
                         UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }

@@ -115,7 +115,7 @@ Postgres data is kept in the `postgres-data` volume, so it survives `docker comp
 | A provider is down or hangs | The call times out (2s to connect, 25s to answer) and the next provider is tried |
 | A provider keeps failing (timeouts, 5xx, 429) | Its circuit breaker opens and it is skipped for a while |
 | A provider rejects one request (400, 413, 422) | Not counted against the breaker |
-| All providers fail, or Redis is unreachable | `503` with a `Retry-After` header |
+| All providers fail, or Redis or Postgres is unreachable | `503` with a `Retry-After` header |
 
 Each gateway serves `/actuator/health` on port 9081, inside the Docker network only; Nginx starts once all three are healthy.
 

@@ -1,6 +1,7 @@
 package com.ai.gateway_service.security;
 
 import com.ai.gateway_service.controller.AdminController;
+import com.ai.gateway_service.exception.GlobalExceptionHandler;
 import com.ai.gateway_service.model.ApiKey;
 import com.ai.gateway_service.repository.ApiKeyRepository;
 import com.ai.gateway_service.util.ApiKeyHasher;
@@ -14,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -41,7 +44,7 @@ class AdminAuthTest {
     // @TestConfiguration, so that component scanning in the full-context tests skips it
     @TestConfiguration
     @EnableWebMvc
-    @Import({SecurityConfig.class, AdminController.class, ApiKeyHasher.class})
+    @Import({SecurityConfig.class, AdminController.class, ApiKeyHasher.class, GlobalExceptionHandler.class})
     static class TestConfig {
         @Bean
         ApiKeyRepository apiKeyRepository() {
@@ -125,6 +128,16 @@ class AdminAuthTest {
             // 404, not 401: the key was accepted, and this test context has no ChatController
             mvc.perform(post("/v1/chat").header("Authorization", "Bearer " + CLIENT_KEY))
                     .andExpect(status().isNotFound());
+        }
+
+        @Test
+        void unreachableDatabaseDuringKeyLookupIs503() throws Exception {
+            when(repository.findByHashedKeyAndActiveTrue(any()))
+                    .thenThrow(new DataAccessResourceFailureException("no connection"));
+            mvc.perform(post("/v1/chat").header("Authorization", "Bearer " + CLIENT_KEY))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(header().string("Retry-After", "15"))
+                    .andExpect(jsonPath("$.error").value("service_unavailable"));
         }
 
         @Test

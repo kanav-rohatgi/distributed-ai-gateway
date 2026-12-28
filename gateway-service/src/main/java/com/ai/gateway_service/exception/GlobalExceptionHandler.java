@@ -5,6 +5,7 @@ import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -27,7 +28,8 @@ public class GlobalExceptionHandler {
     }
 
     // Redis or Postgres cannot be reached, or did not answer in time
-    @ExceptionHandler({DataAccessResourceFailureException.class, QueryTimeoutException.class})
+    @ExceptionHandler({DataAccessResourceFailureException.class, QueryTimeoutException.class,
+            CannotCreateTransactionException.class})
     public ResponseEntity<Map<String, String>> handleStoreUnavailable(Exception ex) {
         System.err.println("Data store unavailable: " + ex.getMessage());
         return unavailable("service_unavailable", "The service is temporarily unavailable. Please retry later.");

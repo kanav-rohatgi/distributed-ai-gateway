@@ -14,6 +14,10 @@ spring:
         max-interval: 10000
         multiplier: 1.5
       fail-fast: true
+  datasource:
+    hikari:
+      # milliseconds; the default of 30s keeps clients waiting when Postgres is down
+      connection-timeout: 5000
   data:
     redis:
       host: localhost
