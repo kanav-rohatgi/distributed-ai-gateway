@@ -4,6 +4,7 @@ import com.ai.gateway_service.model.ApiKey;
 import com.ai.gateway_service.payloads.GenerateKeyRequestDTO;
 import com.ai.gateway_service.repository.ApiKeyRepository;
 import com.ai.gateway_service.util.ApiKeyHasher;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -26,7 +27,7 @@ public class AdminController {
     }
 
     @PostMapping("/keys")
-    public ResponseEntity<Map<String, String>> generateKey(@RequestBody GenerateKeyRequestDTO request) {
+    public ResponseEntity<Map<String, String>> generateKey(@Valid @RequestBody GenerateKeyRequestDTO request) {
         SecureRandom random = new SecureRandom();
         byte[] randomBytes = new byte[32];
         random.nextBytes(randomBytes);
