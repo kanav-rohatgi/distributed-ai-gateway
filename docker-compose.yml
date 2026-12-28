@@ -1,21 +1,21 @@
 services:
   redis:
-    image: redis:latest
-    ports:
-      - "6379:6379"
+    image: redis:8.10.0
     networks:
       - gateway-net
 
   postgres:
-    image: postgres:latest
+    image: postgres:18.4
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: kanav007
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
       POSTGRES_DB: cost_tracking
-    ports:
-      - "5432:5432"
+    volumes:
+      # Postgres 18 images keep their data in a version folder under this path
+      - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      # $$ passes the variable to the container shell instead of expanding it here
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -25,13 +25,14 @@ services:
   eureka-server:
     build: ./eureka-server
     ports:
-      - "8761:8761"
+      # dashboard, reachable from this machine only
+      - "127.0.0.1:8761:8761"
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8761/actuator/health"]
       interval: 5s
       timeout: 5s
       retries: 15
-      start_period: 20s
+      start_period: 120s
     networks:
       - gateway-net
 
@@ -40,8 +41,6 @@ services:
       context: .
       dockerfile: config-server/Dockerfile
     restart: on-failure
-    ports:
-      - "8888:8888"
     volumes:
       - ./config-repo:/config-repo:ro
     environment:
@@ -52,7 +51,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 15
-      start_period: 20s
+      start_period: 120s
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -63,9 +62,12 @@ services:
     build: ./cost-tracking-service
     restart: on-failure
     ports:
-      - "8082:8082"
+      # used by demo.sh, reachable from this machine only
+      - "127.0.0.1:8082:8082"
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/cost_tracking
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
       LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
       GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
@@ -84,10 +86,13 @@ services:
     restart: on-failure
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/cost_tracking
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
       GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
+      ADMIN_SECRET: ${ADMIN_SECRET:?ADMIN_SECRET is not set}
       LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
     depends_on:
       redis:
@@ -100,6 +105,12 @@ services:
         condition: service_healthy
       cost-tracking-service:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9081/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 120s
     networks:
       - gateway-net
 
@@ -108,10 +119,13 @@ services:
     restart: on-failure
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/cost_tracking
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
       GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
+      ADMIN_SECRET: ${ADMIN_SECRET:?ADMIN_SECRET is not set}
       LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
     depends_on:
       redis:
@@ -124,6 +138,12 @@ services:
         condition: service_healthy
       cost-tracking-service:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9081/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 120s
     networks:
       - gateway-net
 
@@ -132,10 +152,13 @@ services:
     restart: on-failure
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/cost_tracking
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka
       GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY is not set}
+      ADMIN_SECRET: ${ADMIN_SECRET:?ADMIN_SECRET is not set}
       LLM_PROVIDER_OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/chat/completions
     depends_on:
       redis:
@@ -148,22 +171,34 @@ services:
         condition: service_healthy
       cost-tracking-service:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9081/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 120s
     networks:
       - gateway-net
 
   nginx:
-    image: nginx:latest
+    image: nginx:1.31.2
     ports:
       - "80:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
-      - gateway-1
-      - gateway-2
-      - gateway-3
+      gateway-1:
+        condition: service_healthy
+      gateway-2:
+        condition: service_healthy
+      gateway-3:
+        condition: service_healthy
     networks:
       - gateway-net
 
 networks:
   gateway-net:
     driver: bridge
+
+volumes:
+  postgres-data:

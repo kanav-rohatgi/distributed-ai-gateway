@@ -18,6 +18,8 @@ spring:
     redis:
       host: localhost
       port: 6379
+      connect-timeout: 2s
+      timeout: 2s
 
 eureka:
   client:
@@ -29,3 +31,32 @@ eureka:
 # Required to call /admin endpoints (X-Admin-Secret header). If empty, they are all rejected.
 admin:
   secret: ${ADMIN_SECRET:}
+
+# Timeouts for outgoing calls. A request can try both providers and then log usage, so keep
+# proxy_read_timeout in nginx/nginx.conf above the sum of all of these.
+llm:
+  http:
+    connect-timeout: 2s
+    read-timeout: 25s
+internal:
+  http:
+    connect-timeout: 2s
+    read-timeout: 3s
+
+# Window sizes and thresholds live in the config server; this says which errors do not count
+resilience4j:
+  circuitbreaker:
+    instances:
+      ollama:
+        ignore-exception-predicate: com.ai.gateway_service.config.RejectedRequestPredicate
+      groq:
+        ignore-exception-predicate: com.ai.gateway_service.config.RejectedRequestPredicate
+
+# Health endpoint for the container healthcheck, on a port that stays inside the Docker network
+management:
+  server:
+    port: 9081
+  endpoints:
+    web:
+      exposure:
+        include: health
