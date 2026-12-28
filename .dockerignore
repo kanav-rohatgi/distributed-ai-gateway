@@ -1,0 +1,8 @@
+# Used by config-server, which builds from the repo root.
+# Ignore everything except what the build needs (this also keeps .env out)
+*
+!config-server/pom.xml
+!config-server/src
+!config-repo
+**/.idea
+**/.DS_Store
