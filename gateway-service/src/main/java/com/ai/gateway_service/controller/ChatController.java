@@ -30,8 +30,9 @@ public class ChatController {
 
         String clientId = (String) httpRequest.getAttribute("clientId");
 
-        // Rate limiting
-        if(!rateLimiterService.allowRequest(clientId)) {
+        // Rate limiting, with the capacity stored on this client's key
+        Double capacity = (Double) httpRequest.getAttribute("rateLimitCapacity");
+        if(!rateLimiterService.allowRequest(clientId, capacity)) {
             throw new RateLimitExceededException("Rate limit exceeded for client: " + clientId);
         }
         // handling request

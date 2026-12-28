@@ -5,6 +5,7 @@ import com.ai.gateway_service.payloads.GenerateKeyRequestDTO;
 import com.ai.gateway_service.repository.ApiKeyRepository;
 import com.ai.gateway_service.util.ApiKeyHasher;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -20,6 +21,9 @@ import java.util.Map;
 public class AdminController {
     private final ApiKeyRepository apiKeyRepository;
     private final ApiKeyHasher apiKeyHasher;
+
+    @Value("${ratelimit.capacity}")
+    private double defaultCapacity;
 
     public AdminController(ApiKeyRepository apiKeyRepository, ApiKeyHasher apiKeyHasher) {
         this.apiKeyRepository = apiKeyRepository;
@@ -38,7 +42,7 @@ public class AdminController {
         ApiKey apiKey = new ApiKey(
                 request.getClientName(),
                 hashed,
-                request.getRateLimitCapacity() != null ? request.getRateLimitCapacity() : 5.0
+                request.getRateLimitCapacity() != null ? request.getRateLimitCapacity() : defaultCapacity
         );
         apiKeyRepository.save(apiKey);
 
