@@ -1,4 +1,3 @@
-cat > demo.sh << 'EOF'
 #!/usr/bin/env bash
 set -e
 BASE_URL="http://localhost"
@@ -76,6 +75,3 @@ echo "    \\q                        -- exit"
 
 echo ""
 echo "Demo complete."
-EOF
-
-chmod +x demo.sh
