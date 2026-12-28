@@ -18,6 +18,8 @@ spring:
     redis:
       host: localhost
       port: 6379
+      connect-timeout: 2s
+      timeout: 2s
 
 eureka:
   client:
@@ -25,3 +27,14 @@ eureka:
       defaultZone: http://localhost:8761/eureka
   instance:
     prefer-ip-address: true
+
+# Timeouts for outgoing calls. A request can try both providers and then log usage, so keep
+# proxy_read_timeout in nginx/nginx.conf above the sum of all of these.
+llm:
+  http:
+    connect-timeout: 2s
+    read-timeout: 25s
+internal:
+  http:
+    connect-timeout: 2s
+    read-timeout: 3s
