@@ -12,7 +12,7 @@ public class ApiKey {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
-    @Column(name = "client_name", nullable = false)
+    @Column(name = "client_name", nullable = false, unique = true)
     private String clientName;
 
     @Column(name = "hashed_key", nullable = false, unique = true)

@@ -1,11 +1,13 @@
 package com.ai.gateway_service.controller;
 
+import com.ai.gateway_service.exception.ClientAlreadyExistsException;
 import com.ai.gateway_service.model.ApiKey;
 import com.ai.gateway_service.payloads.GenerateKeyRequestDTO;
 import com.ai.gateway_service.repository.ApiKeyRepository;
 import com.ai.gateway_service.util.ApiKeyHasher;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,6 +34,11 @@ public class AdminController {
 
     @PostMapping("/keys")
     public ResponseEntity<Map<String, String>> generateKey(@Valid @RequestBody GenerateKeyRequestDTO request) {
+        // The client name keys the rate limit and usage history, so two keys must not share it
+        if (apiKeyRepository.existsByClientName(request.getClientName())) {
+            throw new ClientAlreadyExistsException(request.getClientName());
+        }
+
         SecureRandom random = new SecureRandom();
         byte[] randomBytes = new byte[32];
         random.nextBytes(randomBytes);
@@ -44,7 +51,15 @@ public class AdminController {
                 hashed,
                 request.getRateLimitCapacity() != null ? request.getRateLimitCapacity() : defaultCapacity
         );
-        apiKeyRepository.save(apiKey);
+        try {
+            apiKeyRepository.save(apiKey);
+        } catch (DataIntegrityViolationException e) {
+            // Another request created the same client after the check above
+            if (apiKeyRepository.existsByClientName(request.getClientName())) {
+                throw new ClientAlreadyExistsException(request.getClientName());
+            }
+            throw e;
+        }
 
         // Raw key is returned ONLY here once, it's never retrievable again
         return ResponseEntity.ok(Map.of("apiKey", rawKey, "clientName", request.getClientName()));

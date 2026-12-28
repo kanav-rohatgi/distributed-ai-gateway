@@ -17,6 +17,12 @@ public class GlobalExceptionHandler {
                 .body(Map.of("error", "rate_limit_exceeded", "message", ex.getMessage()));
     }
 
+    @ExceptionHandler(ClientAlreadyExistsException.class)
+    public ResponseEntity<Map<String, String>> handleDuplicateClient(ClientAlreadyExistsException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", "client_already_exists", "message", ex.getMessage()));
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, String>> handleInvalidRequest(MethodArgumentNotValidException ex) {
         String message = ex.getBindingResult().getFieldErrors().stream()
