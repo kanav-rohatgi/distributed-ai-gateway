@@ -83,7 +83,7 @@ sequenceDiagram
 
 ```bash
 cp .env.example .env
-# edit .env, set GROQ_API_KEY
+# edit .env, set GROQ_API_KEY, ADMIN_SECRET and POSTGRES_PASSWORD
 
 docker-compose up --build
 ```
@@ -91,9 +91,10 @@ docker-compose up --build
 - Eureka dashboard: http://localhost:8761
 - Gateway (via Nginx): http://localhost
 
-**Generate an API key:**
+**Generate an API key** (needs the `ADMIN_SECRET` from your `.env`):
 ```bash
 curl -X POST http://localhost/admin/keys \
+  -H "X-Admin-Secret: <your-admin-secret>" \
   -H "Content-Type: application/json" \
   -d '{"clientName": "demo-client", "rateLimitCapacity": 5}'
 ```
@@ -122,14 +123,14 @@ See `demo.sh` for the full scripted walkthrough.
 | Gap | What production would need |
 |---|---|
 | No HTTPS/TLS | TLS termination at the load balancer |
-| No secrets manager | API keys/passwords are env vars; production needs AWS Secrets Manager / Vault |
+| No secrets manager | API keys, passwords and the admin secret are env vars; production needs AWS Secrets Manager / Vault |
 | No key rotation/expiry | Keys are valid indefinitely once issued |
 | No centralized logging | Each service logs locally; production needs ELK/CloudWatch |
 | No metrics/monitoring | No dashboards for request rate, error rate, circuit state; needs Prometheus + Grafana |
 | No distributed tracing | Can't trace one request across services; needs Zipkin/Jaeger |
 | No DB migrations tool | Relies on Hibernate `ddl-auto`, not Flyway/Liquibase |
 | Single Postgres/Redis instance | No replication or failover for the data layer |
-| No admin endpoint auth | `/admin/keys` is open; production would lock this down |
+| Single shared admin secret | `/admin/keys` has no per-admin identity or audit trail |
 | Docker Compose, not Kubernetes | No rolling deploys or autoscaling |
 | No CI/CD pipeline | No automated build/test/deploy |
 

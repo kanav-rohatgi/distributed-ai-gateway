@@ -2,8 +2,13 @@ package com.ai.gateway_service.security;
 
 import java.util.List;
 
+import com.ai.gateway_service.repository.ApiKeyRepository;
+import com.ai.gateway_service.util.ApiKeyHasher;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -17,20 +22,42 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @EnableWebSecurity
 public class SecurityConfig {
 
-    private final ApiKeyAuthFilter apiKeyAuthFilter;
-
-    public SecurityConfig(ApiKeyAuthFilter apiKeyAuthFilter) {
-        this.apiKeyAuthFilter = apiKeyAuthFilter;
+    // Admin endpoints need the admin secret. A client API key does not work here.
+    // securityMatcher matches the decoded path, the same way the controllers are matched,
+    // so an encoded URL such as /%61dmin/keys cannot slip past it.
+    @Bean
+    @Order(1)
+    public SecurityFilterChain adminFilterChain(HttpSecurity http,
+                                                @Value("${admin.secret:}") String adminSecret) throws Exception {
+        http
+                .securityMatcher("/admin/**")
+                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth.anyRequest().hasRole("ADMIN"))
+                .exceptionHandling(errors -> errors.authenticationEntryPoint((request, response, ex) -> {
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType("application/json");
+                    response.getWriter().write("{\"error\":\"invalid_admin_secret\",\"message\":\"A valid "
+                            + AdminSecretFilter.HEADER + " header is required\"}");
+                }))
+                .addFilterBefore(new AdminSecretFilter(adminSecret), UsernamePasswordAuthenticationFilter.class);
+        return http.build();
     }
 
+    // Everything else: client API keys, checked by ApiKeyAuthFilter
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    @Order(2)
+    public SecurityFilterChain filterChain(HttpSecurity http,
+                                           ApiKeyRepository apiKeyRepository,
+                                           ApiKeyHasher apiKeyHasher) throws Exception {
         http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
-                .addFilterBefore(apiKeyAuthFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(new ApiKeyAuthFilter(apiKeyRepository, apiKeyHasher),
+                        UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
