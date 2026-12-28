@@ -3,8 +3,16 @@ set -e
 BASE_URL="http://localhost"
 COST_TRACKING_URL="http://localhost:8082"
 
+# Take ADMIN_SECRET from the environment, or else from .env next to this script
+ENV_FILE="$(dirname "$0")/.env"
+if [ -z "$ADMIN_SECRET" ] && [ -f "$ENV_FILE" ]; then
+  ADMIN_SECRET=$(grep '^ADMIN_SECRET=' "$ENV_FILE" | cut -d= -f2- || true)
+fi
+[ -z "$ADMIN_SECRET" ] && echo "ADMIN_SECRET is not set (see .env.example)" && exit 1
+
 echo "=== 1. Generating API key ==="
 RESPONSE=$(curl -s -X POST "$BASE_URL/admin/keys" \
+  -H "X-Admin-Secret: $ADMIN_SECRET" \
   -H "Content-Type: application/json" \
   -d '{"clientName": "demo-client", "rateLimitCapacity": 5}')
 echo "$RESPONSE"

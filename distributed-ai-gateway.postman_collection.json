@@ -5,7 +5,8 @@
   },
   "variable": [
     { "key": "baseUrl", "value": "http://localhost", "type": "string" },
-    { "key": "apiKey", "value": "", "type": "string" }
+    { "key": "apiKey", "value": "", "type": "string" },
+    { "key": "adminSecret", "value": "", "type": "string" }
   ],
   "item": [
     {
@@ -19,7 +20,10 @@
       }],
       "request": {
         "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Admin-Secret", "value": "{{adminSecret}}" }
+        ],
         "body": { "mode": "raw", "raw": "{\n  \"clientName\": \"postman-demo\",\n  \"rateLimitCapacity\": 5\n}" },
         "url": { "raw": "{{baseUrl}}/admin/keys", "host": ["{{baseUrl}}"], "path": ["admin", "keys"] }
       }

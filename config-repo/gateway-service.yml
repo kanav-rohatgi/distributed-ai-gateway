@@ -32,7 +32,7 @@ spring:
   datasource:
     url: jdbc:postgresql://localhost:5432/cost_tracking
     username: postgres
-    password: kanav007
+    password: ${POSTGRES_PASSWORD}
   jpa:
     hibernate:
       ddl-auto: update
