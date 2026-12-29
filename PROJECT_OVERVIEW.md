@@ -58,7 +58,7 @@ There is **no parent POM**. Each service is an independent Maven project with it
 | Data | Spring Data JPA/Hibernate, PostgreSQL, Spring Data Redis, one Lua script |
 | Resilience | Resilience4j circuit breaker (annotation style) |
 | Infrastructure | Eureka, Config Server (native/file backend), Nginx, Docker Compose |
-| Testing | 40 gateway tests (JUnit, Testcontainers, fake providers); one `contextLoads` test in each other service; k6 |
+| Testing | 53 gateway and 5 cost service tests (JUnit, Testcontainers, fake providers); a startup test each for Eureka and Config Server; GitHub Actions on every push; k6 |
 
 ---
 
@@ -297,7 +297,7 @@ usage_log (id UUID PK, client_id, provider, tokens_estimate, status, created_at)
 | Load balancing | Done | Static upstream list |
 | Containerisation | Done | Multi-stage builds, pinned images, healthchecks |
 | Load test | Minimal | Accepts any 200 or 429, so it does **not** prove the limit is enforced correctly |
-| Tests | Partial | Good gateway coverage; other services only `contextLoads`; no CI |
+| Tests and CI | Done | Unit and integration tests, run by GitHub Actions on every push. The k6 script is still weak |
 | Metrics, tracing, structured logs | Missing | Errors go to `System.err` |
 
 **Leftovers:** `TokenBucket`; the one-argument `handleChat` overload (`ChatServiceImpl.java:30`); unused `org.apache.coyote.Response` import (`ChatController.java:9`); LLM env vars on the cost service (`docker-compose.yml:72-73`), which also forces it to require `GROQ_API_KEY`.
@@ -314,7 +314,7 @@ usage_log (id UUID PK, client_id, provider, tokens_estimate, status, created_at)
 | **Performance** | A database lookup on every request, with no cache. No connection pooling for outbound HTTP (default `RestTemplate`). `show-sql: true` |
 | **Security** | One shared admin secret; cost service has no authentication (reachable from this machine only); Redis has no password inside the Docker network; old DB password in git history; no TLS; keys cannot be revoked through the API |
 | **Reliability** | Usage records lost if the cost service is down; gateways race to create tables on first start; Nginx may keep a stale IP if a gateway container is recreated |
-| **Maintainability** | No CI or migrations; duplicated config in two YAML files; three identical gateway blocks in compose; mixed Java targets |
+| **Maintainability** | No migrations; duplicated config in two YAML files; three identical gateway blocks in compose; mixed Java targets |
 | **Code quality** | Two near-identical provider classes; `catch (Exception)` around failover; `System.err` instead of a logger; request attributes as untyped strings; DTOs could be records |
 
 ---
@@ -327,11 +327,10 @@ usage_log (id UUID PK, client_id, provider, tokens_estimate, status, created_at)
 Done (Steps 0 to 3 of `IMPROVEMENT_PLAN.md`).
 
 ### P1: make it trustworthy
-Done: multi-stage Dockerfiles, private ports, passwords in `.env`, real token counts, 503 responses, unique client names, and integration tests. Remaining:
+Done: multi-stage Dockerfiles, private ports, passwords in `.env`, real token counts, 503 responses, unique client names, integration tests, and GitHub Actions. Remaining:
 
 | Improvement | Size |
 |---|---|
-| GitHub Actions: build and test every push | S |
 | Logger with request IDs instead of `System.err` | S |
 | Flyway migrations; index `usage_log.client_id`; aggregate with SQL | M |
 | Make the k6 script assert how many requests succeed | S |
@@ -375,7 +374,7 @@ Done: multi-stage Dockerfiles, private ports, passwords in `.env`, real token co
 |---|---|---|---|
 | **0. Restore** (done) | It builds and runs | Import fix, Docker builds, `.env`, `demo.sh` | A clean clone can run the demo |
 | **1. Correctness** (done) | It behaves as described | P0 items | Admin locked, per-key limits work, logging off the request path |
-| **2. Safety net** (partly done) | Change with confidence | Done: tests, multi-stage builds. Left: CI, Flyway | CI fails on a broken build |
+| **2. Safety net** (partly done) | Change with confidence | Done: tests, CI, multi-stage builds. Left: Flyway | CI fails on a broken build |
 | **3. Visibility** | Know what it is doing | Metrics, tracing, logs, dashboards | A failover is visible on a dashboard |
 | **4. Product** | Useful to others | Token budgets, OpenAI-compatible API, streaming, key management | An existing SDK can use the gateway |
 | **5. Production** | Survive failures and load | Kubernetes, HA data stores, TLS, secrets, real load tests | Killing any one instance loses no requests |

@@ -1,5 +1,7 @@
 # Distributed AI Gateway
 
+[![CI](https://github.com/kanav-rohatgi/distributed-ai-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kanav-rohatgi/distributed-ai-gateway/actions/workflows/ci.yml)
+
 A distributed, rate-limited API gateway sitting in front of multiple LLM providers (Ollama, Groq), giving internal services one endpoint with automatic failover, per-client rate limiting, and centralized cost tracking — modeled on production tools like Portkey, Kong AI Gateway, and Cloudflare AI Gateway.
 
 ## Architecture
@@ -160,7 +162,7 @@ See `demo.sh` for the full scripted walkthrough.
 | Single Postgres/Redis instance | No replication or failover for the data layer |
 | Single shared admin secret | `/admin/keys` has no per-admin identity or audit trail |
 | Docker Compose, not Kubernetes | No rolling deploys or autoscaling |
-| No CI/CD pipeline | No automated build/test/deploy |
+| No automated deployment | CI builds and tests every push, but nothing is deployed |
 
 These are deliberate scoping decisions for a project meant to demonstrate distributed-systems fundamentals, not oversights.
 
