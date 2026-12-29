@@ -1883,7 +1883,9 @@ The cost service has web, JPA, Postgres, config and Eureka. The Eureka and Confi
 
 `mvnw` and `mvnw.cmd` are generated scripts that download the right Maven version.
 
-The gateway has 40 tests: full HTTP tests against real Postgres and Redis (Testcontainers) with faked providers, failover and breaker tests against a local fake provider that can hang or fail, and admin security tests. The other three services have one `contextLoads` test each. Tests need Docker running.
+The gateway has 53 tests: unit tests for hashing and provider order, full HTTP tests against real Postgres and Redis (Testcontainers) with faked providers, failover and breaker tests against a local fake provider that can hang or fail, and admin security tests. `ConcurrentRateLimitTest` sends 30 requests at once and checks that exactly 5 succeed. The cost service has 5 tests against real Postgres; Eureka and Config Server have a startup test each. The gateway and cost service tests need Docker running.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all of them on every push, one parallel job per service, and checks that the Docker images build.
 
 ### 7.2 `TokenBucket`: unused
 
@@ -1973,13 +1975,13 @@ An in-memory version of the same algorithm. `synchronized` protects it between t
 
 **How would you scale to 10× traffic?** Add connection pooling for provider calls, cache key lookups, enable virtual threads, add gateway instances, then look at Redis and Postgres.
 
-**What would you improve?** (Have this ready.) "CI that runs the tests on every push, metrics and proper logging, Flyway instead of Hibernate changing the schema, key expiry and revocation, and a queue so usage records survive a cost service outage."
+**What would you improve?** (Have this ready.) "Metrics and proper logging, Flyway instead of Hibernate changing the schema, key expiry and revocation, and a queue so usage records survive a cost service outage."
 
 **Tell me about a bug you found.** `@Async` self-invocation (4.8) is a strong answer, and there is a test for it. Another: with Postgres down, chat returned a 500 after 31 s even though a 503 handler existed, because the key lookup runs in a filter that the handler does not cover (4.2).
 
 **Why ignore some errors in the breaker?** See `RejectedRequestPredicate` in 4.7.
 
-**What should you not claim?** Cost in money (only tokens are recorded), guaranteed usage records, that the k6 script proves the limiter (`RateLimitTest` does that), or a live Groq failover until you have run one.
+**What should you not claim?** Cost in money (only tokens are recorded), guaranteed usage records, that the k6 script proves the limiter (`RateLimitTest` and `ConcurrentRateLimitTest` do that), or a live Groq failover until you have run one.
 
 ---
 
