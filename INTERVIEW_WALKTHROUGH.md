@@ -333,7 +333,7 @@ The other services are the same. Config Server's also copies `config-repo` into 
   7      groq:
   8        api-key: ${GROQ_API_KEY}
   9        base-url: https://api.groq.com/openai/v1/chat/completions
- 10        model: llama-3.1-8b-instant
+ 10        model: openai/gpt-oss-20b
  11      primary: ollama
  12
  13  ratelimit:

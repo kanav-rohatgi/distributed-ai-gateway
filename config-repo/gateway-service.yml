@@ -7,7 +7,7 @@ llm:
     groq:
       api-key: ${GROQ_API_KEY}
       base-url: https://api.groq.com/openai/v1/chat/completions
-      model: llama-3.1-8b-instant
+      model: openai/gpt-oss-20b
     primary: ollama
 
 ratelimit:
